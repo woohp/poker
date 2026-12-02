@@ -64,6 +64,11 @@ export class PeerManager {
         this.roomCode = roomCode;
         await this.initializeProvider();
 
+        this.rejoin(playerName, peerId);
+    }
+
+    rejoin(playerName: string, peerId: string): void {
+        if (this.isHost || !this.messages) return;
         this.pendingJoinRequestId = randomId(16);
         this.pushMessage(null, {
             type: "join",
@@ -86,8 +91,8 @@ export class PeerManager {
         this.stateMap = this.doc.getMap<string>("state");
         this.processedMessageIds.clear();
 
-        this.messages.observe(() => {
-            this.handleMessageUpdates();
+        this.messages.observe((event) => {
+            this.handleMessageUpdates(event);
         });
 
         this.stateMap.observe((event) => {
@@ -101,7 +106,8 @@ export class PeerManager {
             }
 
             try {
-                const snapshot = JSON.parse(rawState) as GameSnapshot;
+                const snapshot: unknown = JSON.parse(rawState);
+                if (!isGameSnapshot(snapshot)) return;
                 this.onMessage({ type: "state", snapshot }, "host");
             } catch (error) {
                 console.error("Failed to parse shared game state:", error);
@@ -137,7 +143,8 @@ export class PeerManager {
         this.provider.on("direct-message", (peerId: unknown, payload: unknown) => {
             if (typeof peerId !== "string" || !(payload instanceof Uint8Array)) return;
             try {
-                const message = JSON.parse(new TextDecoder().decode(payload)) as PeerMessage;
+                const message: unknown = JSON.parse(new TextDecoder().decode(payload));
+                if (!isPeerMessage(message)) return;
                 this.onMessage(message, peerId);
             } catch (error) {
                 console.error("Failed to parse private peer message:", error);
@@ -176,14 +183,26 @@ export class PeerManager {
         console.debug(`[WebRTC +${elapsedMs}ms] ${event}`, details);
     }
 
-    private handleMessageUpdates(): void {
+    private handleMessageUpdates(event: Y.YArrayEvent<string>): void {
         if (!this.messages) {
             return;
         }
 
-        for (const rawEnvelope of this.messages.toArray()) {
+        const added: string[] = [];
+        for (const change of event.changes.delta) {
+            if (Array.isArray(change.insert)) {
+                for (const item of change.insert) {
+                    if (typeof item === "string") added.push(item);
+                }
+            }
+        }
+
+        for (const rawEnvelope of added) {
             try {
-                const envelope = JSON.parse(rawEnvelope) as MessageEnvelope;
+                const envelope: unknown = JSON.parse(rawEnvelope);
+                if (!isMessageEnvelope(envelope)) {
+                    continue;
+                }
                 if (this.processedMessageIds.has(envelope.id)) {
                     continue;
                 }
@@ -220,12 +239,16 @@ export class PeerManager {
             return [];
         }
 
-        return Array.from(this.provider.awareness.getStates().values())
-            .map((state) => state["peerId"])
-            .filter(
-                (peerId): peerId is string =>
-                    typeof peerId === "string" && peerId !== this.localPeerId,
-            );
+        return [
+            ...new Set(
+                Array.from(this.provider.awareness.getStates().values())
+                    .map((state) => state["peerId"])
+                    .filter(
+                        (peerId): peerId is string =>
+                            typeof peerId === "string" && peerId !== this.localPeerId,
+                    ),
+            ),
+        ];
     }
 
     sendPrivateToPeer(peerId: string, message: PeerMessage): boolean {
@@ -294,4 +317,31 @@ function isWebrtcDebugEnabled(): boolean {
 function formatError(error: unknown): unknown {
     if (!(error instanceof Error)) return error;
     return { name: error.name, message: error.message, stack: error.stack };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null;
+}
+
+function isGameSnapshot(value: unknown): value is GameSnapshot {
+    return (
+        isRecord(value) &&
+        typeof value["revision"] === "number" &&
+        isRecord(value["state"]) &&
+        Array.isArray(value["state"]["players"])
+    );
+}
+
+function isPeerMessage(value: unknown): value is PeerMessage {
+    return isRecord(value) && typeof value["type"] === "string";
+}
+
+function isMessageEnvelope(value: unknown): value is MessageEnvelope {
+    return (
+        isRecord(value) &&
+        typeof value["id"] === "string" &&
+        typeof value["from"] === "string" &&
+        (value["to"] === null || typeof value["to"] === "string") &&
+        isPeerMessage(value["message"])
+    );
 }

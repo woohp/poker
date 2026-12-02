@@ -90,6 +90,7 @@ let localHoleCards: Card[] = $state([]);
 let localHoleRound = $state(0);
 let dealer: DealerState | null = null;
 let persistenceFailed = false;
+let rejoinPending = false;
 
 const gameState = $derived(gameSnapshot?.state ?? null);
 const me = $derived(gameState?.players.find((player) => player.id === localPlayerId) ?? null);
@@ -198,6 +199,25 @@ function announceDeparture() {
     peerManager?.announceDeparture();
 }
 
+function resetRoomState() {
+    gameEngine = null;
+    pokerGameConfig = null;
+    gameSnapshot = null;
+    dealer = null;
+    localHoleCards = [];
+    localHoleRound = 0;
+    pendingCommand = null;
+    commandFeedback = "";
+    errorMessage = "";
+    showdownSelections = {};
+    autoCheckRequested = false;
+    persistenceFailed = false;
+    copySuccess = false;
+    raiseAmount = undefined;
+    rejoinPending = false;
+}
+
+
 function disconnectPeerManager() {
     peerManager?.disconnect();
     peerManager = null;
@@ -231,17 +251,18 @@ function publishCurrentState(): boolean {
 function dispatchTrustedCommand(
     command: PokerCommand,
     publish = true,
+    commandId: string = crypto.randomUUID(),
 ): PokerEngineResult | null {
     if (!gameEngine || !localPlayerId || persistenceFailed) return null;
     const result = gameEngine.dispatch(
         {
-            id: crypto.randomUUID(),
+            id: commandId,
             expectedRevision: gameEngine.snapshot().revision,
             payload: command,
         },
         { actorId: localPlayerId, trusted: true },
     );
-    if (result.accepted && publish && !publishCurrentState()) return null;
+    if (result.accepted && !result.duplicate && publish && !publishCurrentState()) return null;
     return result;
 }
 
@@ -263,21 +284,26 @@ async function restoreSession(
     savedGame: SavedGame | null,
 ) {
     disconnectPeerManager();
-    peerManager = new PeerManager(handlePeerMessage, handleConnectionChange);
+    const manager = new PeerManager(handlePeerMessage, handleConnectionChange);
+    peerManager = manager;
     persistenceFailed = false;
 
     if (savedIsHost && !restoreSavedHostGame(savedGame)) return;
 
     try {
         if (savedIsHost) {
-            await peerManager.createHost(savedPeerId, savedRoomCode);
+            await manager.createHost(savedPeerId, savedRoomCode);
             isConnectedToGame = true;
             publishCurrentState();
+            scheduleAutomaticPhaseAdvance();
             setTimeout(() => generateQRCode(savedRoomCode), 100);
         } else {
-            await peerManager.joinGame(savedRoomCode, savedPlayerName, savedPeerId);
+            isLoading = true;
+            await manager.joinGame(savedRoomCode, savedPlayerName, savedPeerId);
+            scheduleJoinTimeout(manager, savedRoomCode);
         }
     } catch (_error) {
+        isLoading = false;
         errorMessage = "Failed to restore connection.";
     }
 }
@@ -301,9 +327,7 @@ function restoreSavedHostGame(savedGame: SavedGame | null): boolean {
         disconnectPeerManager();
         clearGame();
         clearSession();
-        pokerGameConfig = null;
-        gameEngine = null;
-        gameSnapshot = null;
+        resetRoomState();
         isHost = false;
         isLoading = false;
         errorMessage = "The saved game is invalid and has been cleared.";
@@ -368,11 +392,18 @@ function handleHostMessage(message: PeerMessage, fromPeerId: string) {
                 return;
             }
 
-            const result = dispatchTrustedCommand({
-                type: "add-player",
-                playerId: message.peerId,
-                playerName: message.playerName,
-            });
+            // Use requestId as commandId so replayed joins after a host refresh are deduplicated.
+            // A join rejected when the room was full isn't in history, so that rare case isn't cached.
+            const result = dispatchTrustedCommand(
+                {
+                    type: "add-player",
+                    playerId: message.peerId,
+                    playerName: message.playerName,
+                },
+                true,
+                message.requestId,
+            );
+            if (result?.duplicate) return;
             if (result?.accepted) {
                 peerManager?.sendToPeer(fromPeerId, {
                     type: "joinResponse",
@@ -406,7 +437,11 @@ function handleHostMessage(message: PeerMessage, fromPeerId: string) {
             if (processed.accepted && !processed.duplicate && !commitProcessedCommand()) {
                 break;
             }
-            peerManager?.sendPrivateToPeer(fromPeerId, toCommandResultMessage(processed));
+            const resultMessage = toCommandResultMessage(processed);
+            const sent = peerManager?.sendPrivateToPeer(fromPeerId, resultMessage);
+            if (!sent && !processed.accepted) {
+                peerManager?.sendToPeer(fromPeerId, resultMessage);
+            }
             break;
         }
     }
@@ -473,6 +508,13 @@ function handleClientMessage(message: PeerMessage, _fromPeerId: string) {
         }
         case "state": {
             isConnectedToGame = true;
+            if (
+                isLoading &&
+                route.name === "room" &&
+                message.snapshot.state.players.some((player) => player.id === localPlayerId)
+            ) {
+                isLoading = false;
+            }
             applyIncomingSnapshot(message.snapshot);
             break;
         }
@@ -493,6 +535,7 @@ function handleClientMessage(message: PeerMessage, _fromPeerId: string) {
             break;
         }
         case "joinResponse": {
+            rejoinPending = false;
             if (message.accepted && message.snapshot && message.playerId) {
                 isConnectedToGame = true;
                 applyIncomingSnapshot(message.snapshot);
@@ -535,6 +578,13 @@ function applyIncomingSnapshot(snapshot: GameSnapshot) {
     ) {
         scheduleHoleCardRequests(snapshot.state.round);
     }
+    const isSeated = snapshot.state.players.some((player) => player.id === localPlayerId);
+    if (isSeated || snapshot.state.phase !== "waiting") {
+        rejoinPending = false;
+    } else if (!isHost && route.name === "room" && !isLoading && localPlayerId && !rejoinPending) {
+        rejoinPending = true;
+        peerManager?.rejoin(playerName, localPlayerId);
+    }
 }
 
 function handleConnectionChange(peerId: string, connected: boolean) {
@@ -543,7 +593,7 @@ function handleConnectionChange(peerId: string, connected: boolean) {
     if (connected) {
         isConnectedToGame = true;
         if (isHost) {
-            publishCurrentState();
+            if (gameSnapshot) peerManager?.broadcastState(gameSnapshot);
         } else if (gameState.config.mode === "digital") {
             requestHoleCards();
         }
@@ -567,11 +617,8 @@ async function createGame() {
         return;
     }
 
-    errorMessage = "";
+    resetRoomState();
     isLoading = true;
-    persistenceFailed = false;
-    dealer = null;
-    showdownSelections = {};
     peerManager = new PeerManager(handlePeerMessage, handleConnectionChange);
     isHost = true;
 
@@ -619,31 +666,35 @@ async function joinGame() {
         return;
     }
 
-    errorMessage = "";
+    resetRoomState();
     isLoading = true;
-    gameSnapshot = null;
-    peerManager = new PeerManager(handlePeerMessage, handleConnectionChange);
+    const manager = new PeerManager(handlePeerMessage, handleConnectionChange);
+    peerManager = manager;
     isHost = false;
     roomCode = joinCode.trim();
 
     try {
         const peerId = getStablePeerId();
         localPlayerId = peerId;
-        await peerManager.joinGame(roomCode, playerName, peerId);
-        setTimeout(() => {
-            if (isLoading) {
-                errorMessage = "Connection timed out. Please check the code and try again.";
-                isLoading = false;
-                navigate({ name: "join", roomCode });
-                disconnectPeerManager();
-            }
-        }, 10000);
+        await manager.joinGame(roomCode, playerName, peerId);
+        scheduleJoinTimeout(manager, roomCode);
     } catch (_error) {
         errorMessage = "Failed to join game. Please check the code and try again.";
         isLoading = false;
         navigate({ name: "join", roomCode });
         disconnectPeerManager();
     }
+}
+
+function scheduleJoinTimeout(manager: PeerManager, targetRoomCode: string) {
+    setTimeout(() => {
+        if (peerManager === manager && isLoading) {
+            errorMessage = "Connection timed out. Please check the code and try again.";
+            isLoading = false;
+            navigate({ name: "join", roomCode: targetRoomCode });
+            disconnectPeerManager();
+        }
+    }, 10000);
 }
 
 function startGame() {
@@ -812,17 +863,18 @@ async function copyJoinCode() {
 }
 
 async function leaveGame() {
+    const wasHost = isHost;
     announceDeparture();
     await new Promise((resolve) => setTimeout(resolve, 100));
     disconnectPeerManager();
-    gameSnapshot = null;
+    resetRoomState();
     isHost = false;
     localPlayerId = "";
     roomCode = "";
     joinCode = "";
     isLoading = false;
     navigate({ name: "home" });
-    clearGame();
+    if (wasHost) clearGame();
     clearSession();
 }
 </script>

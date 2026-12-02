@@ -10,7 +10,7 @@ export function parseRoute(hash: string): Route {
         .split("/")
         .map((segment) => segment.trim())
         .filter(Boolean)
-        .map((segment) => decodeURIComponent(segment));
+        .map(decodeSegment);
 
     if (segments.length === 0) {
         return { name: "home" };
@@ -49,4 +49,12 @@ export function navigate(route: Route, replace = false): void {
         window.history.pushState(null, "", url);
     }
     window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+function decodeSegment(segment: string): string {
+    try {
+        return decodeURIComponent(segment);
+    } catch {
+        return segment;
+    }
 }

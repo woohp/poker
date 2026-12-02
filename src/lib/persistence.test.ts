@@ -14,6 +14,7 @@ import { installMemoryStorage } from "./testStorage";
 describe("session and game persistence", () => {
     beforeEach(() => {
         installMemoryStorage("localStorage");
+        installMemoryStorage("sessionStorage");
     });
 
     it("saves and clears session data", () => {
@@ -22,6 +23,11 @@ describe("session and game persistence", () => {
         expect(loadSession()).toEqual(session);
 
         clearSession();
+        expect(loadSession()).toBeNull();
+    });
+
+    it("ignores malformed session data", () => {
+        sessionStorage.setItem("poker_session", JSON.stringify({ roomCode: "ROOM123" }));
         expect(loadSession()).toBeNull();
     });
 

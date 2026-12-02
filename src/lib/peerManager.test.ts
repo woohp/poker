@@ -331,4 +331,38 @@ describe("PeerManager", () => {
 
         expect(provider.destroyed).toBe(true);
     });
+
+    it("rejoins on the existing connection with a fresh requestId", async () => {
+        const peerManager = new PeerManager(
+            () => {},
+            () => {},
+        );
+        await peerManager.joinGame("room-rejoin", "Alice", "guest-1");
+        const provider = lastProvider();
+        const firstJoin = parseLastMessage(provider.doc).message;
+
+        peerManager.rejoin("Alice", "guest-1");
+        expect(MockMultiProvider.instances).toHaveLength(1);
+        const secondJoin = parseLastMessage(provider.doc).message;
+        expect(secondJoin).toMatchObject({
+            type: "join",
+            playerName: "Alice",
+            peerId: "guest-1",
+        });
+        expect(
+            firstJoin.type === "join" && secondJoin.type === "join" && secondJoin.requestId,
+        ).not.toBe(firstJoin.type === "join" ? firstJoin.requestId : "");
+    });
+
+    it("ignores malformed room envelopes and snapshots", async () => {
+        const onMessage = vi.fn();
+        const peerManager = new PeerManager(onMessage, () => {});
+        await peerManager.joinGame("room-malformed", "Alice", "guest-1");
+        const doc = lastProvider().doc;
+
+        doc.getArray<string>("messages").push([JSON.stringify({ bad: true })]);
+        doc.getMap<string>("state").set("game", JSON.stringify({ nope: 1 }));
+
+        expect(onMessage).not.toHaveBeenCalled();
+    });
 });

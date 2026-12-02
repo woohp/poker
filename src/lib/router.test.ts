@@ -22,6 +22,10 @@ describe("router", () => {
         expect(parseRoute("#/room")).toEqual({ name: "home" });
     });
 
+    it("handles malformed percent-encoding without throwing", () => {
+        expect(parseRoute("#/join/%E0%A4%A")).toEqual({ name: "join", roomCode: "%E0%A4%A" });
+    });
+
     it("builds hashes", () => {
         expect(routeToHash({ name: "home" })).toBe("#/");
         expect(routeToHash({ name: "create" })).toBe("#/create");

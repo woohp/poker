@@ -21,7 +21,7 @@ export interface SessionData {
 
 export function saveSession(data: SessionData): void {
     try {
-        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(data));
+        sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(data));
     } catch (error) {
         console.error("Failed to save session:", error);
     }
@@ -29,8 +29,10 @@ export function saveSession(data: SessionData): void {
 
 export function loadSession(): SessionData | null {
     try {
-        const saved = localStorage.getItem(SESSION_STORAGE_KEY);
-        return saved ? (JSON.parse(saved) as SessionData) : null;
+        const saved = sessionStorage.getItem(SESSION_STORAGE_KEY);
+        if (!saved) return null;
+        const parsed: unknown = JSON.parse(saved);
+        return isSessionData(parsed) ? parsed : null;
     } catch (error) {
         console.error("Failed to load session:", error);
         return null;
@@ -38,7 +40,7 @@ export function loadSession(): SessionData | null {
 }
 
 export function clearSession(): void {
-    localStorage.removeItem(SESSION_STORAGE_KEY);
+    sessionStorage.removeItem(SESSION_STORAGE_KEY);
 }
 
 export function saveGame(savedGame: SavedGame): void {
@@ -69,6 +71,15 @@ function isSavedGame(value: unknown): value is SavedGame {
             isRecord(entry) &&
             typeof entry["commandId"] === "string" &&
             Array.isArray(entry["events"]),
+    );
+}
+
+function isSessionData(value: unknown): value is SessionData {
+    return (
+        isRecord(value) &&
+        typeof value["isHost"] === "boolean" &&
+        typeof value["roomCode"] === "string" &&
+        typeof value["playerName"] === "string"
     );
 }
 
