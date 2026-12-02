@@ -82,7 +82,7 @@ let gameMode: GameMode = $state("physical");
 
 let isHost = $state(false);
 let localPlayerId = $state("");
-let raiseAmount = $state<number | undefined>(undefined);
+let raiseAmount = $state<number | null | undefined>(undefined);
 let copySuccess = $state(false);
 let showdownSelections: Record<number, string[]> = $state({});
 let autoCheckRequested = $state(false);
@@ -115,6 +115,19 @@ const potAllocations = $derived(
 const canRecordOutcome = $derived(
     potAllocations.length > 0 &&
         potAllocations.every((_, index) => (showdownSelections[index] ?? []).length > 0),
+);
+const currentPlayer = $derived(
+    gameState?.players.find((player) => player.id === gameState.currentPlayerId) ?? null,
+);
+const callAmount = $derived(me ? Math.min(Math.max(0, toCall), me.chips) : 0);
+const canStartNextHand = $derived(
+    !!gameState &&
+        gameState.players.filter((player) => player.chips > 0 && !player.isSittingOut).length >= 2,
+);
+const canToggleSitOut = $derived(
+    isHost &&
+        !!gameState &&
+        (gameState.phase === "waiting" || (gameState.phase === "showdown" && gameState.pot === 0)),
 );
 
 onMount(() => {
@@ -193,6 +206,18 @@ $effect(() => {
     } else if (!canQueueCheck) {
         autoCheckRequested = false;
     }
+});
+
+$effect(() => {
+    if (qrCanvas && roomCode && isHost) {
+        void generateQRCode(roomCode);
+    }
+});
+
+$effect(() => {
+    void gameState?.phase;
+    void gameState?.currentPlayerId;
+    raiseAmount = undefined;
 });
 
 function announceDeparture() {
@@ -296,7 +321,6 @@ async function restoreSession(
             isConnectedToGame = true;
             publishCurrentState();
             scheduleAutomaticPhaseAdvance();
-            setTimeout(() => generateQRCode(savedRoomCode), 100);
         } else {
             isLoading = true;
             await manager.joinGame(savedRoomCode, savedPlayerName, savedPeerId);
@@ -611,9 +635,27 @@ function handleConnectionChange(peerId: string, connected: boolean) {
     dispatchTrustedCommand({ type: "remove-player", playerId: peerId });
 }
 
+function validateCreateSettings(): string | null {
+    if (!playerName.trim()) return "Please enter your name";
+    if (!Number.isSafeInteger(startingChips) || startingChips <= 0) {
+        return "Starting chips must be a positive whole number";
+    }
+    if (!Number.isSafeInteger(smallBlind) || smallBlind <= 0) {
+        return "Small blind must be a positive whole number";
+    }
+    if (!Number.isSafeInteger(bigBlind) || bigBlind <= smallBlind) {
+        return "Big blind must be a whole number greater than small blind";
+    }
+    if (!Number.isSafeInteger(ante) || ante < 0) {
+        return "Ante must be zero or a positive whole number";
+    }
+    return null;
+}
+
 async function createGame() {
-    if (!playerName.trim()) {
-        errorMessage = "Please enter your name";
+    const validationError = validateCreateSettings();
+    if (validationError) {
+        errorMessage = validationError;
         return;
     }
 
@@ -635,13 +677,11 @@ async function createGame() {
         saveSession({ isHost: true, roomCode, playerName });
         isLoading = false;
         navigate({ name: "room", roomCode });
-
-        setTimeout(() => generateQRCode(roomCode), 100);
     } catch (_error) {
         errorMessage = "Failed to create game. Please try again.";
         disconnectPeerManager();
         isLoading = false;
-        navigate({ name: "home" });
+        navigate({ name: "create" });
         isHost = false;
     }
 }
@@ -699,17 +739,44 @@ function scheduleJoinTimeout(manager: PeerManager, targetRoomCode: string) {
 
 function startGame() {
     if (!gameState || !isHost) return;
-    if (gameState.players.length < 2) {
-        errorMessage = "Need at least 2 players to start";
+    if (!canStartNextHand) {
+        errorMessage = "Need at least 2 active players with chips to start";
         return;
     }
     startHand();
 }
 
+function forceFoldCurrentPlayer() {
+    if (!isHost || !gameState?.currentPlayerId || gameState.currentPlayerId === localPlayerId) {
+        return;
+    }
+    const result = dispatchTrustedCommand(
+        {
+            type: "player-action",
+            playerId: gameState.currentPlayerId,
+            round: gameState.round,
+            action: "fold",
+        },
+        false,
+    );
+    if (result?.accepted) {
+        commitProcessedCommand();
+    }
+}
+
+function toggleSitOut(playerId: string, sittingOut: boolean) {
+    if (!canToggleSitOut) return;
+    dispatchTrustedCommand({ type: "set-sitting-out", playerId, sittingOut });
+}
+
 function startHand() {
     const result = dispatchTrustedCommand({ type: "start-hand" }, false);
-    if (!result?.accepted) return;
+    if (!result?.accepted) {
+        errorMessage = "Need at least 2 active players with chips to start a hand.";
+        return;
+    }
 
+    errorMessage = "";
     const state = result.snapshot.state;
     dealer = state.config.mode === "digital" ? dealHand(state) : null;
     localHoleCards = [];
@@ -773,11 +840,15 @@ function performAction(action: PlayerAction) {
 
     autoCheckRequested = false;
     commandFeedback = "";
-    const amount = action === "raise" ? raiseAmount : undefined;
+    const amount = action === "raise" ? (raiseAmount ?? undefined) : undefined;
 
     if (isHost) {
-        if (applyHostAction(localPlayerId, action, amount) && action === "raise") {
-            raiseAmount = undefined;
+        if (applyHostAction(localPlayerId, action, amount)) {
+            if (action === "raise") raiseAmount = undefined;
+        } else if (action === "raise") {
+            commandFeedback = `Raise must be a whole number between ${gameState.currentBet + gameState.minRaise} and ${(me?.chips ?? 0) + (me?.currentBet ?? 0)}.`;
+        } else {
+            commandFeedback = "That action is not valid right now.";
         }
         return;
     }
@@ -899,35 +970,61 @@ async function leaveGame() {
                     <p class="text-slate-300 text-lg">Manage blinds, bets, pots, and payouts with one shared table state.</p>
                 </div>
 
-                <div class="mb-6 text-left">
-                    <label for="playerName" class="block text-sm uppercase tracking-[0.18em] text-slate-300 mb-2 font-semibold">Your Name</label>
+                <form
+                    onsubmit={(event) => {
+                        event.preventDefault();
+                        navigate({ name: "create" });
+                    }}
+                >
+                    <div class="mb-6 text-left">
+                        <label for="playerName" class="block text-sm uppercase tracking-[0.18em] text-slate-300 mb-2 font-semibold">Your Name</label>
+                        <input
+                            type="text"
+                            id="playerName"
+                            bind:value={playerName}
+                            placeholder="Enter your name"
+                            maxlength="20"
+                            class="w-full px-4 py-3 rounded-2xl border border-white/15 bg-slate-950/60 text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-400/70"
+                        />
+                    </div>
+
+                    {@render errorBanner()}
+
+                    <div class="space-y-3">
+                        <button type="submit" class="w-full py-3.5 px-6 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-extrabold shadow-lg shadow-emerald-950/25 transition">
+                            Create Game
+                        </button>
+                        <button type="button" class="w-full py-3.5 px-6 rounded-2xl bg-white/10 hover:bg-white/14 text-white font-bold ring-1 ring-white/10 transition" onclick={() => navigate({ name: "join" })}>
+                            Join Game
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+    {:else if route.name === "create" && !isLoading}
+        <div class="py-8">
+            <form
+                novalidate
+                class="mx-auto max-w-2xl rounded-[2rem] border border-white/10 bg-white/8 backdrop-blur-xl shadow-2xl p-8"
+                onsubmit={(event) => {
+                    event.preventDefault();
+                    void createGame();
+                }}
+            >
+                <h2 class="text-3xl font-black mb-6 text-white">Create Game</h2>
+
+                <div class="mb-5">
+                    <label for="createPlayerName" class="block mb-2 text-sm uppercase tracking-[0.18em] font-semibold text-slate-300">Your Name</label>
                     <input
                         type="text"
-                        id="playerName"
+                        id="createPlayerName"
                         bind:value={playerName}
                         placeholder="Enter your name"
                         maxlength="20"
                         class="w-full px-4 py-3 rounded-2xl border border-white/15 bg-slate-950/60 text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-400/70"
                     />
                 </div>
-
-                {@render errorBanner()}
-
-                <div class="space-y-3">
-                    <button class="w-full py-3.5 px-6 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-extrabold shadow-lg shadow-emerald-950/25 transition" onclick={() => navigate({ name: "create" })}>
-                        Create Game
-                    </button>
-                    <button class="w-full py-3.5 px-6 rounded-2xl bg-white/10 hover:bg-white/14 text-white font-bold ring-1 ring-white/10 transition" onclick={() => navigate({ name: "join" })}>
-                        Join Game
-                    </button>
-                </div>
-            </div>
-        </div>
-
-    {:else if route.name === "create" && !isLoading}
-        <div class="py-8">
-            <div class="mx-auto max-w-2xl rounded-[2rem] border border-white/10 bg-white/8 backdrop-blur-xl shadow-2xl p-8">
-                <h2 class="text-3xl font-black mb-6 text-white">Create Game</h2>
 
                 <div class="bg-slate-950/45 border border-white/10 p-5 rounded-2xl mb-5">
                     <h3 class="font-bold mb-4 text-slate-100">Game Settings</h3>
@@ -988,19 +1085,25 @@ async function leaveGame() {
                 {@render errorBanner()}
 
                 <div class="space-y-3">
-                    <button class="w-full py-3.5 bg-emerald-500 text-emerald-950 rounded-2xl hover:bg-emerald-400 transition font-extrabold shadow-lg shadow-emerald-950/25" onclick={createGame}>
+                    <button type="submit" class="w-full py-3.5 bg-emerald-500 text-emerald-950 rounded-2xl hover:bg-emerald-400 transition font-extrabold shadow-lg shadow-emerald-950/25">
                         Create Room
                     </button>
-                    <button class="w-full py-3 text-slate-300 hover:text-white transition rounded-2xl bg-white/5 hover:bg-white/10" onclick={() => navigate({ name: "home" })}>
+                    <button type="button" class="w-full py-3 text-slate-300 hover:text-white transition rounded-2xl bg-white/5 hover:bg-white/10" onclick={() => navigate({ name: "home" })}>
                         Back
                     </button>
                 </div>
-            </div>
+            </form>
         </div>
 
     {:else if route.name === "join" && !isLoading}
         <div class="py-8">
-            <div class="mx-auto max-w-2xl rounded-[2rem] border border-white/10 bg-white/8 backdrop-blur-xl shadow-2xl p-8">
+            <form
+                class="mx-auto max-w-2xl rounded-[2rem] border border-white/10 bg-white/8 backdrop-blur-xl shadow-2xl p-8"
+                onsubmit={(event) => {
+                    event.preventDefault();
+                    void joinGame();
+                }}
+            >
                 <h2 class="text-3xl font-black mb-6 text-white">Join Game</h2>
 
                 <div class="mb-4">
@@ -1029,14 +1132,14 @@ async function leaveGame() {
                 {@render errorBanner()}
 
                 <div class="space-y-3">
-                    <button class="w-full py-3.5 bg-emerald-500 text-emerald-950 rounded-2xl hover:bg-emerald-400 transition font-extrabold shadow-lg shadow-emerald-950/25" onclick={joinGame}>
+                    <button type="submit" class="w-full py-3.5 bg-emerald-500 text-emerald-950 rounded-2xl hover:bg-emerald-400 transition font-extrabold shadow-lg shadow-emerald-950/25">
                         Join
                     </button>
-                    <button class="w-full py-3 text-slate-300 hover:text-white transition rounded-2xl bg-white/5 hover:bg-white/10" onclick={() => navigate({ name: "home" })}>
+                    <button type="button" class="w-full py-3 text-slate-300 hover:text-white transition rounded-2xl bg-white/5 hover:bg-white/10" onclick={() => navigate({ name: "home" })}>
                         Back
                     </button>
                 </div>
-            </div>
+            </form>
         </div>
 
     {:else if isLoading}
@@ -1078,12 +1181,35 @@ async function leaveGame() {
                             {/if}
                         </div>
 
+                        {#if !isHost && !isConnectedToGame}
+                            <p class="mb-4 rounded-2xl bg-amber-500/15 border border-amber-300/30 px-4 py-3 text-sm text-amber-100" role="status">
+                                Reconnecting to host…
+                            </p>
+                        {/if}
+
                         <div class="bg-slate-950/45 border border-white/10 p-6 rounded-3xl mb-6 text-left">
                             <h3 class="font-bold mb-3 text-white">Players ({gameState.players.length}/{MAX_PLAYERS})</h3>
                             {#each gameState.players as player}
-                                <div class="flex justify-between items-center py-3 border-b last:border-0 border-white/10">
-                                    <span class="font-medium text-slate-100">{player.name}</span>
-                                    <span class="text-slate-400 text-sm">{#if player.id === gameState.hostId}(Host){/if}</span>
+                                <div class="flex justify-between items-center py-3 border-b last:border-0 border-white/10 gap-3">
+                                    <div class="flex items-center gap-2">
+                                        <span class="font-medium text-slate-100">{player.name}</span>
+                                        {#if player.id === gameState.hostId}
+                                            <span class="text-slate-400 text-sm">(Host)</span>
+                                        {/if}
+                                        {#if player.isSittingOut}
+                                            <span class="text-xs uppercase tracking-wider bg-amber-400/20 text-amber-200 px-2 py-0.5 rounded-full font-semibold">Sitting out</span>
+                                        {/if}
+                                    </div>
+                                    {#if canToggleSitOut}
+                                        <button
+                                            type="button"
+                                            data-toggle-sit-out={player.id}
+                                            class="text-xs px-3 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold transition"
+                                            onclick={() => toggleSitOut(player.id, !player.isSittingOut)}
+                                        >
+                                            {player.isSittingOut ? "Sit in" : "Sit out"}
+                                        </button>
+                                    {/if}
                                 </div>
                             {/each}
                         </div>
@@ -1102,6 +1228,16 @@ async function leaveGame() {
                     <div class="bg-gradient-to-b from-emerald-500 to-green-600 rounded-3xl p-6 min-h-[60vh] shadow-2xl ring-1 ring-white/15">
                         {#if errorMessage}
                             <p class="mb-4 text-red-100 rounded-2xl bg-red-950/60 border border-red-300/30 px-4 py-3">{errorMessage}</p>
+                        {/if}
+                        {#if !isHost && !isConnectedToGame}
+                            <p class="mb-4 rounded-2xl bg-amber-950/60 border border-amber-300/40 px-4 py-3 text-sm text-amber-100 text-center font-semibold" role="status">
+                                Reconnecting to host…
+                            </p>
+                        {/if}
+                        {#if !isHost && !me}
+                            <p class="mb-4 rounded-2xl bg-black/25 border border-white/15 px-4 py-3 text-sm text-white/90 text-center font-medium">
+                                You're not seated in this game.
+                            </p>
                         {/if}
                         {#if !isRecordingOutcome}
                             <div class="flex justify-between items-center mb-6">
@@ -1216,7 +1352,7 @@ async function leaveGame() {
                                 <div class="bg-white rounded-2xl p-4 text-center relative shadow-lg ring-1 ring-black/5 transition-all"
                                      class:ring-4={player.id === gameState.currentPlayerId}
                                      class:ring-yellow-300={player.id === gameState.currentPlayerId}
-                                     class:opacity-55={player.hasFolded}>
+                                     class:opacity-55={player.hasFolded || player.isSittingOut}>
                                     <div class="flex items-center justify-center gap-1.5 mb-2 flex-wrap">
                                         <span class="font-semibold text-sm truncate text-slate-900">{player.name}</span>
                                         {#if player.id === gameState.dealerId}<span title="Dealer" class="text-xs bg-blue-500 text-white px-2 py-0.5 rounded-full font-bold shadow-sm">D</span>{/if}
@@ -1228,12 +1364,24 @@ async function leaveGame() {
                                     {#if player.currentBet > 0}
                                         <div class="text-sm text-slate-600 font-medium mt-3 bg-slate-100 rounded-full px-3 py-1 inline-block">Bet: {player.currentBet}</div>
                                     {/if}
-                                    {#if player.hasFolded}
+                                    {#if player.isSittingOut}
+                                        <div class="text-xs text-amber-700 font-bold mt-2 uppercase tracking-wider">Sitting out</div>
+                                    {:else if player.hasFolded}
                                         <div class="text-xs text-red-600 font-bold mt-2 uppercase tracking-wider">Folded</div>
                                     {/if}
                                     {#if revealed}
                                         <div class="mt-3 text-xs font-bold text-emerald-700">{revealed.handName}</div>
                                         <div class="mt-1 font-black text-slate-800">{revealed.cards.map(formatCard).join("  ")}</div>
+                                    {/if}
+                                    {#if canToggleSitOut}
+                                        <button
+                                            type="button"
+                                            data-toggle-sit-out={player.id}
+                                            class="mt-3 text-xs px-3 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition"
+                                            onclick={() => toggleSitOut(player.id, !player.isSittingOut)}
+                                        >
+                                            {player.isSittingOut ? "Sit in" : "Sit out"}
+                                        </button>
                                     {/if}
                                 </div>
                             {/each}
@@ -1253,13 +1401,21 @@ async function leaveGame() {
                                 <p class="text-center text-amber-100 font-semibold mb-3" aria-live="polite">{commandFeedback}</p>
                             {/if}
                             {#if isMyTurn}
-                                <div>
+                                <form
+                                    novalidate
+                                    onsubmit={(event) => {
+                                        event.preventDefault();
+                                        if (canPerformAction("raise") && raiseAmount != null) {
+                                            performAction("raise");
+                                        }
+                                    }}
+                                >
                                     <div class="text-center mb-4">
                                         <span class="text-white text-2xl font-semibold">To call: {toCall}</span>
                                         {#if canPerformAction("raise")}
                                             <div class="mt-2">
-                                                <input 
-                                                    type="number" 
+                                                <input
+                                                    type="number"
                                                     inputmode="numeric"
                                                     pattern="[0-9]*"
                                                     bind:value={raiseAmount}
@@ -1273,7 +1429,7 @@ async function leaveGame() {
                                             </div>
                                         {/if}
                                     </div>
-                                    
+
                                     {#if pendingCommand}
                                         <p class="text-center text-white font-semibold mb-3" aria-live="polite">
                                             Submitting {pendingCommand.message.action}…
@@ -1283,29 +1439,35 @@ async function leaveGame() {
                                         {#each ACTION_BUTTONS as button}
                                             {#if canPerformAction(button.action)}
                                                 <button
+                                                    type="button"
                                                     data-action={button.action}
-                                                    disabled={pendingCommand !== null || (button.action === "raise" && raiseAmount === undefined)}
+                                                    disabled={pendingCommand !== null || (button.action === "raise" && raiseAmount == null)}
                                                     class={`py-2 px-4 ${button.color} text-white rounded-lg font-bold disabled:opacity-60`}
                                                     onclick={() => performAction(button.action)}
                                                 >
-                                                    {button.action === "call" ? `Call ${toCall}` : button.label}
+                                                    {button.action === "call" ? `Call ${callAmount}` : button.label}
                                                 </button>
                                             {/if}
                                         {/each}
                                     </div>
-                                </div>
+                                </form>
                             {:else if isRecordingOutcome}
-                                <p class="text-center italic text-white/80 font-medium">{gameState.config.mode === "digital" ? "Calculating the showdown…" : "Choose the showdown winner above."}</p>
+                                <p class="text-center italic text-white/80 font-medium">Choose the showdown winner above.</p>
                             {:else if isHost && gameState.phase === "showdown"}
-                                <div class="text-center">
-                                    <button class="py-3 px-6 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-md transition-colors" onclick={startHand}>
-                                        New Hand
-                                    </button>
+                                <div class="text-center space-y-2">
+                                    {#if canStartNextHand}
+                                        <button class="py-3 px-6 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-md transition-colors" onclick={startHand}>
+                                            New Hand
+                                        </button>
+                                    {:else}
+                                        <p class="text-white/90 font-semibold">Game over — need at least 2 active players with chips to start another hand.</p>
+                                    {/if}
                                 </div>
                             {:else}
                                 <div class="flex flex-col items-center gap-3">
                                     {#if isWaitingForTurn}
                                         <button
+                                            type="button"
                                             class={`min-w-44 py-3 px-5 rounded-xl font-bold transition-colors ${canQueueCheck ? (autoCheckRequested ? "bg-emerald-500 hover:bg-emerald-400 text-white shadow-md" : "bg-white/90 hover:bg-white text-emerald-950 shadow-md") : "bg-white/10 text-white/45 shadow-none"}`}
                                             data-queue-check
                                             disabled={!canQueueCheck}
@@ -1314,7 +1476,19 @@ async function leaveGame() {
                                             Check
                                         </button>
                                     {/if}
-                                    <p class="text-center italic text-white/80 font-medium">Waiting for your turn...</p>
+                                    <p class="text-center italic text-white/80 font-medium">
+                                        {currentPlayer ? `Waiting for ${currentPlayer.name}…` : "Waiting for your turn..."}
+                                    </p>
+                                    {#if isHost && currentPlayer && currentPlayer.id !== localPlayerId}
+                                        <button
+                                            type="button"
+                                            data-host-fold
+                                            class="py-2 px-4 rounded-xl bg-red-600/80 hover:bg-red-600 text-white text-sm font-bold transition"
+                                            onclick={forceFoldCurrentPlayer}
+                                        >
+                                            Fold for {currentPlayer.name}
+                                        </button>
+                                    {/if}
                                 </div>
                             {/if}
                         </div>
@@ -1324,6 +1498,16 @@ async function leaveGame() {
                 <button class="w-full mt-6 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition" onclick={leaveGame}>
                     Leave Game
                 </button>
+            {:else}
+                <div class="rounded-[2rem] border border-white/10 bg-white/8 backdrop-blur-xl shadow-2xl p-8 text-center">
+                    {@render errorBanner()}
+                    {#if !errorMessage}
+                        <p class="text-slate-200 font-medium mb-6">Connecting to room…</p>
+                    {/if}
+                    <button class="w-full py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-semibold transition" onclick={leaveGame}>
+                        Leave Game
+                    </button>
+                </div>
             {/if}
         </div>
     {/if}
