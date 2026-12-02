@@ -10,6 +10,7 @@ import {
     isBettingRoundComplete,
     processAction,
     removePlayer,
+    setPlayerSittingOut,
     startNewHand,
 } from "./gameLogic";
 import type { GameConfig, GameState, Player } from "./types";
@@ -101,6 +102,56 @@ describe("hand setup", () => {
 
         expect(state.pot).toBe(21);
         expect(state.players.map((entry) => entry.chips)).toEqual([988, 998, 993]);
+    });
+
+    it("does not count antes toward currentBet when blinds are short or all-in", () => {
+        const state = createState(3, { ante: 5, smallBlind: 5, bigBlind: 10 });
+        player(state, "host").chips = 8; // big blind on hand 1
+
+        startNewHand(state);
+
+        expect(state.bigBlindId).toBe("host");
+        expect(state.currentBet).toBe(10);
+        expect(player(state, "p2").currentBet).toBe(0);
+        expect(player(state, "p3").currentBet).toBe(5);
+        expect(player(state, "host").currentBet).toBe(3);
+
+        expect(processAction(state, "p2", "call")).toBe(true);
+        expect(player(state, "p2").currentBet).toBe(10);
+        expect(processAction(state, "p3", "call")).toBe(true);
+        expect(player(state, "p3").currentBet).toBe(10);
+        expect(isBettingRoundComplete(state)).toBe(true);
+        expect(state.currentPlayerId).toBeNull();
+    });
+
+    it("does not soft-lock when ante exceeds big blind and blinds bust on the ante", () => {
+        const state = createState(4, { ante: 20, smallBlind: 5, bigBlind: 10 });
+        player(state, "p3").chips = 5;
+        player(state, "p4").chips = 5;
+
+        startNewHand(state);
+
+        expect(state.currentBet).toBe(10);
+        expect(processAction(state, "host", "call")).toBe(true);
+        expect(processAction(state, "p2", "call")).toBe(true);
+        expect(isBettingRoundComplete(state)).toBe(true);
+        expect(state.currentPlayerId).toBeNull();
+    });
+
+    it("skips sitting-out players when dealing blinds and starting a hand", () => {
+        const state = createState(3);
+        expect(setPlayerSittingOut(state, "p2", true)).toBe(true);
+
+        startNewHand(state);
+
+        expect(player(state, "p2").isActive).toBe(false);
+        expect(player(state, "p2").chips).toBe(1000);
+        expect([state.dealerId, state.smallBlindId, state.bigBlindId]).toEqual([
+            "p3",
+            "p3",
+            "host",
+        ]);
+        expect(state.currentPlayerId).toBe("p3");
     });
 
     it("does not start a hand when fewer than two players have chips", () => {
@@ -279,6 +330,7 @@ describe("betting round completion and phase progression", () => {
         expect(isBettingRoundComplete(state)).toBe(false);
         processAction(state, "host", "check");
         expect(isBettingRoundComplete(state)).toBe(true);
+        expect(state.currentPlayerId).toBeNull();
     });
 
     it("advances phases with the first player after the dealer acting", () => {
@@ -302,6 +354,19 @@ describe("betting round completion and phase progression", () => {
         expect(state.phase).toBe("river");
         advancePhase(state);
         expect(state.phase).toBe("showdown");
+        expect(state.currentPlayerId).toBeNull();
+    });
+
+    it("clears currentPlayerId when all-in runouts leave no betting to do", () => {
+        const state = createState(2);
+        player(state, "p2").chips = 5;
+
+        startNewHand(state);
+        expect(isBettingRoundComplete(state)).toBe(true);
+        expect(state.currentPlayerId).toBeNull();
+
+        advancePhase(state);
+        expect(state.phase).toBe("flop");
         expect(state.currentPlayerId).toBeNull();
     });
 });
@@ -363,5 +428,26 @@ describe("outcome recording", () => {
         expect(applyPotWinners(state, [["host"], ["p3"]])).toBe(true);
         expect(player(state, "host").chips).toBe(1060);
         expect(player(state, "p3").chips).toBe(1060);
+    });
+
+    it("awards odd split-pot chips clockwise starting left of the dealer", () => {
+        const state = createState(3);
+        state.dealerId = "host";
+        state.phase = "showdown";
+        state.pot = 101;
+        player(state, "host").handContribution = 50;
+        player(state, "p2").handContribution = 1;
+        player(state, "p2").hasFolded = true;
+        player(state, "p3").handContribution = 50;
+
+        // Winner input order puts host first, but p3 sits left of dealer host and gets the odd chip.
+        expect(
+            applyPotWinners(state, [
+                ["host", "p3"],
+                ["host", "p3"],
+            ]),
+        ).toBe(true);
+        expect(player(state, "p3").chips).toBe(1051);
+        expect(player(state, "host").chips).toBe(1050);
     });
 });

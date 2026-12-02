@@ -8,6 +8,7 @@ import {
     isBettingRoundComplete,
     processAction,
     removePlayer,
+    setPlayerSittingOut,
     startNewHand,
 } from "./gameLogic";
 import { isValidCard } from "./poker";
@@ -29,6 +30,7 @@ export type PokerCommand =
       }
     | { type: "add-player"; playerId: string; playerName: string }
     | { type: "remove-player"; playerId: string }
+    | { type: "set-sitting-out"; playerId: string; sittingOut: boolean }
     | { type: "start-hand" }
     | {
           type: "advance-phase";
@@ -66,7 +68,11 @@ export class PokerGame implements Game<
 
     constructor(config: PokerGameConfig) {
         validatePokerGameConfig(config);
-        this.state = createInitialGameState(config.game, config.hostPlayerName, config.hostPeerId);
+        this.state = createInitialGameState(
+            config.game,
+            config.hostPlayerName.trim(),
+            config.hostPeerId,
+        );
     }
 
     snapshot(): GameState {
@@ -125,7 +131,8 @@ function transitionPokerState(
 
     switch (command.type) {
         case "player-action":
-            if (command.playerId !== context.actorId) {
+            const hostForcedFold = Boolean(context.trusted && command.action === "fold");
+            if (command.playerId !== context.actorId && !hostForcedFold) {
                 return { accepted: false, reason: "wrong-player" };
             }
             if (command.round !== state.round) {
@@ -141,6 +148,7 @@ function transitionPokerState(
             if (
                 state.phase !== "waiting" ||
                 !command.playerId ||
+                typeof command.playerName !== "string" ||
                 !command.playerName.trim() ||
                 state.players.some((player) => player.id === command.playerId) ||
                 !addPlayer(nextState, command.playerName.trim(), command.playerId)
@@ -158,6 +166,17 @@ function transitionPokerState(
             removePlayer(nextState, command.playerId);
             break;
         }
+
+        case "set-sitting-out":
+            if (!context.trusted) return { accepted: false, reason: "unauthorized" };
+            if (
+                (state.phase !== "waiting" && !(state.phase === "showdown" && state.pot === 0)) ||
+                typeof command.sittingOut !== "boolean" ||
+                !setPlayerSittingOut(nextState, command.playerId, command.sittingOut)
+            ) {
+                return { accepted: false, reason: "invalid-action" };
+            }
+            break;
 
         case "start-hand":
             if (!context.trusted) return { accepted: false, reason: "unauthorized" };
@@ -275,6 +294,7 @@ function validatePokerGameConfig(config: PokerGameConfig): void {
     const { startingChips, smallBlind, bigBlind, ante } = config.game;
     if (
         !config.hostPeerId ||
+        typeof config.hostPlayerName !== "string" ||
         !config.hostPlayerName.trim() ||
         !Number.isSafeInteger(startingChips) ||
         !Number.isSafeInteger(smallBlind) ||

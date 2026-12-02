@@ -99,6 +99,71 @@ describe("PokerGame", () => {
         ).toBe(true);
     });
 
+    it("trims hostPlayerName and rejects non-string guest player names", () => {
+        const game = new PokerGame({ ...config, hostPlayerName: "  Host  " });
+        expect(game.snapshot().players[0]?.name).toBe("Host");
+        expect(
+            game.decide(
+                {
+                    type: "add-player",
+                    playerId: "guest",
+                    playerName: 123 as unknown as string,
+                },
+                { actorId: "host", trusted: true },
+            ),
+        ).toEqual({ accepted: false, reason: "invalid-action" });
+    });
+
+    it("allows a trusted host to fold for the current player, but not take other actions", () => {
+        const game = createStartedGame();
+        const command = createFoldCommand(game);
+        expect(command.playerId).toBe("guest");
+
+        expect(
+            game.decide({ ...command, action: "call" }, { actorId: "host", trusted: true }),
+        ).toEqual({ accepted: false, reason: "wrong-player" });
+
+        execute(game, command, { actorId: "host", trusted: true });
+        expect(game.snapshot().phase).toBe("showdown");
+        expect(game.snapshot().players.find((player) => player.id === "guest")?.hasFolded).toBe(
+            true,
+        );
+    });
+
+    it("lets a trusted host toggle sitting out only between hands", () => {
+        const game = new PokerGame(config);
+        execute(
+            game,
+            { type: "add-player", playerId: "guest", playerName: "Guest" },
+            { actorId: "host", trusted: true },
+        );
+        execute(
+            game,
+            { type: "add-player", playerId: "p3", playerName: "Player 3" },
+            { actorId: "host", trusted: true },
+        );
+        execute(
+            game,
+            { type: "set-sitting-out", playerId: "guest", sittingOut: true },
+            { actorId: "host", trusted: true },
+        );
+        expect(game.snapshot().players.find((p) => p.id === "guest")?.isSittingOut).toBe(true);
+
+        execute(game, { type: "start-hand" }, { actorId: "host", trusted: true });
+        expect(
+            game.decide(
+                { type: "set-sitting-out", playerId: "guest", sittingOut: false },
+                { actorId: "host", trusted: true },
+            ),
+        ).toEqual({ accepted: false, reason: "invalid-action" });
+        expect(
+            game.decide(
+                { type: "set-sitting-out", playerId: "guest", sittingOut: false },
+                { actorId: "guest" },
+            ),
+        ).toEqual({ accepted: false, reason: "unauthorized" });
+    });
+
     it("rejects actions for another player without changing state", () => {
         const game = createStartedGame();
         const before = game.snapshot();

@@ -25,6 +25,7 @@ export interface Player {
     name: string;
     chips: number;
     isActive: boolean;
+    isSittingOut: boolean;
     hasFolded: boolean;
     hasActed: boolean;
     actedAtBet: number;

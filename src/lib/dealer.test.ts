@@ -65,6 +65,45 @@ describe("digital dealer", () => {
         });
     });
 
+    it("awards main and side pots independently to their best eligible hands", () => {
+        const state = createHand(3);
+        state.communityCards = cards("2c 7d 9h Js Qd");
+        state.players[0]!.handContribution = 20;
+        state.players[1]!.handContribution = 100;
+        state.players[2]!.handContribution = 100;
+        const dealer = {
+            round: state.round,
+            deck: [],
+            hands: [
+                ["host", cards("Ah Ad")],
+                ["p2", cards("Kh Kd")],
+                ["p3", cards("3c 4c")],
+            ] as Array<[string, Card[]]>,
+        };
+
+        expect(resolveShowdown(state, dealer)).toEqual({
+            winnersByPot: [["host"], ["p2"]],
+            revealedHands: [
+                { playerId: "host", cards: cards("Ah Ad"), handName: "Pair" },
+                { playerId: "p2", cards: cards("Kh Kd"), handName: "Pair" },
+            ],
+        });
+    });
+
+    it("restores dealer state mid-hand when community cards are already on board", () => {
+        const state = createHand(2);
+        const initial = dealHand(state);
+        const flop = drawCommunityCards(initial, "preflop");
+        state.phase = "flop";
+        state.communityCards = flop.cards;
+        const midHandDealer = { ...initial, deck: flop.deck };
+
+        expect(restoreDealer(midHandDealer, state)).toBe(midHandDealer);
+        expect(() => restoreDealer({ ...midHandDealer, deck: initial.deck }, state)).toThrow(
+            "Invalid digital dealer state",
+        );
+    });
+
     it("restores consistent dealer state and rejects inconsistent or stale state", () => {
         const state = createHand();
         const dealer = dealHand(state);

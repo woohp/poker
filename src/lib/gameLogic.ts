@@ -168,7 +168,9 @@ export function processAction(
         return true;
     }
 
-    state.currentPlayerId = getNextPlayerId(state.players, playerId) ?? state.currentPlayerId;
+    state.currentPlayerId = isBettingRoundComplete(state)
+        ? null
+        : getNextPlayerId(state.players, playerId);
     state.statusMessage = `${player.name} ${describeAction(action, amount)}`;
     return true;
 }
@@ -185,7 +187,7 @@ export function startNewHand(state: GameState): void {
     state.currentPlayerId = null;
 
     for (const player of state.players) {
-        player.isActive = player.chips > 0;
+        player.isActive = player.chips > 0 && !player.isSittingOut;
         player.hasFolded = false;
         player.hasActed = false;
         player.actedAtBet = 0;
@@ -201,7 +203,7 @@ export function startNewHand(state: GameState): void {
 
     if (state.config.ante > 0) {
         for (const player of activePlayers) {
-            contributeChips(state, player, Math.min(state.config.ante, player.chips));
+            contributeChips(state, player, Math.min(state.config.ante, player.chips), false);
         }
     }
 
@@ -209,7 +211,9 @@ export function startNewHand(state: GameState): void {
     postBlinds(state);
 
     state.phase = "preflop";
-    state.currentPlayerId = getNextPlayerId(state.players, state.bigBlindId);
+    state.currentPlayerId = isBettingRoundComplete(state)
+        ? null
+        : getNextPlayerId(state.players, state.bigBlindId);
     state.statusMessage = `Hand ${state.round}`;
 }
 
@@ -243,7 +247,9 @@ export function advancePhase(state: GameState): void {
             return;
     }
 
-    state.currentPlayerId = getNextPlayerId(state.players, state.dealerId);
+    state.currentPlayerId = isBettingRoundComplete(state)
+        ? null
+        : getNextPlayerId(state.players, state.dealerId);
     state.statusMessage = `${capitalize(state.phase)} betting`;
 }
 
@@ -281,6 +287,16 @@ export function removePlayer(state: GameState, playerId: string): void {
     if (index >= 0) {
         state.players.splice(index, 1);
     }
+}
+export function setPlayerSittingOut(
+    state: GameState,
+    playerId: string,
+    sittingOut: boolean,
+): boolean {
+    const player = state.players.find((entry) => entry.id === playerId);
+    if (!player) return false;
+    player.isSittingOut = sittingOut;
+    return true;
 }
 
 export function applyPayouts(
@@ -361,15 +377,19 @@ export function applyPotWinners(state: GameState, winnersByPot: string[][]): boo
 
     const payoutTotals = new Map<string, number>();
 
+    const seatOrder = seatsAfterDealer(state).map((player) => player.id);
+
     for (let index = 0; index < pots.length; index++) {
         const pot = pots[index]!;
-        const winners = [...new Set(winnersByPot[index] || [])];
-        if (winners.length === 0) {
+        const rawWinners = [...new Set(winnersByPot[index] || [])];
+        if (rawWinners.length === 0) {
             return false;
         }
-        if (winners.some((playerId) => !pot.eligiblePlayerIds.includes(playerId))) {
+        if (rawWinners.some((playerId) => !pot.eligiblePlayerIds.includes(playerId))) {
             return false;
         }
+        const winnerSet = new Set(rawWinners);
+        const winners = seatOrder.filter((playerId) => winnerSet.has(playerId));
 
         const share = Math.floor(pot.amount / winners.length);
         let remainder = pot.amount % winners.length;
@@ -407,11 +427,7 @@ function getActivePlayerCount(players: Player[]): number {
 
 /** Moves the button to the next active seat after the previous dealer, then assigns blinds. */
 function moveBlinds(state: GameState): void {
-    const dealerIndex = state.players.findIndex((player) => player.id === state.dealerId);
-    const seats = [
-        ...state.players.slice(dealerIndex + 1),
-        ...state.players.slice(0, dealerIndex + 1),
-    ]
+    const seats = seatsAfterDealer(state)
         .filter((player) => player.isActive)
         .map((player) => player.id);
     const headsUp = seats.length === 2;
@@ -419,6 +435,11 @@ function moveBlinds(state: GameState): void {
     state.dealerId = seats[0]!;
     state.smallBlindId = headsUp ? seats[0]! : seats[1]!;
     state.bigBlindId = headsUp ? seats[1]! : seats[2]!;
+}
+
+function seatsAfterDealer(state: GameState): Player[] {
+    const dealerIndex = state.players.findIndex((player) => player.id === state.dealerId);
+    return [...state.players.slice(dealerIndex + 1), ...state.players.slice(0, dealerIndex + 1)];
 }
 
 function postBlinds(state: GameState): void {
@@ -435,6 +456,7 @@ function createPlayer(id: string, name: string, chips: number): Player {
         name,
         chips,
         isActive: true,
+        isSittingOut: false,
         hasFolded: false,
         hasActed: false,
         actedAtBet: 0,
@@ -443,12 +465,19 @@ function createPlayer(id: string, name: string, chips: number): Player {
     };
 }
 
-function contributeChips(state: GameState, player: Player, amount: number): void {
+function contributeChips(
+    state: GameState,
+    player: Player,
+    amount: number,
+    countsTowardBet = true,
+): void {
     if (amount <= 0) {
         return;
     }
     player.chips -= amount;
-    player.currentBet += amount;
+    if (countsTowardBet) {
+        player.currentBet += amount;
+    }
     player.handContribution += amount;
     state.pot += amount;
 }
