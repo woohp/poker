@@ -44,14 +44,16 @@ interface CachedCommandResult<Reason extends string> {
 }
 
 export class GameEngine<State, Command, Event, Context, Reason extends string> {
+    private readonly game: Game<State, Command, Event, Context, Reason>;
     private readonly entries: GameHistoryEntry<Event>[];
     private readonly results = new Map<string, CachedCommandResult<Reason>>();
 
     /** The supplied game must be freshly constructed; this constructor replays all history into it. */
     constructor(
-        private readonly game: Game<State, Command, Event, Context, Reason>,
+        game: Game<State, Command, Event, Context, Reason>,
         options: GameEngineOptions<Event> = {},
     ) {
+        this.game = game;
         this.entries = [...structuredClone(options.history ?? [])];
 
         for (const entry of this.entries) {

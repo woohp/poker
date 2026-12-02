@@ -935,12 +935,12 @@ async function copyJoinCode() {
 
 async function leaveGame() {
     const wasHost = isHost;
+    localPlayerId = "";
     announceDeparture();
     await new Promise((resolve) => setTimeout(resolve, 100));
     disconnectPeerManager();
     resetRoomState();
     isHost = false;
-    localPlayerId = "";
     roomCode = "";
     joinCode = "";
     isLoading = false;

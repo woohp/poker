@@ -93,8 +93,9 @@ async function playHand(table: BotTable, random: () => number, log: string[]): P
         await queueRandomChecks(table.pages, initialCurrentPage, random);
         const currentPage = await findCurrentPlayerPage(table.pages);
         if (!currentPage) return;
-        const before = JSON.stringify(await readState(table.host));
-        const action = await chooseAndPerformAction(currentPage, random);
+        const currentState = await readState(table.host);
+        const before = JSON.stringify(currentState);
+        const action = await chooseAndPerformAction(currentPage, currentState, random);
         if (!action) {
             await waitForConvergence(table.pages);
             continue;
@@ -184,7 +185,11 @@ async function queueRandomChecks(
     }
 }
 
-async function chooseAndPerformAction(page: Page, random: () => number): Promise<string | null> {
+async function chooseAndPerformAction(
+    page: Page,
+    state: GameState,
+    random: () => number,
+): Promise<string | null> {
     const choices: Array<{ name: string; weight: number }> = [];
     if (await page.locator('button[data-action="check"]').isVisible()) {
         choices.push({ name: "check", weight: 55 });
@@ -194,6 +199,14 @@ async function chooseAndPerformAction(page: Page, random: () => number): Promise
     }
     if (await page.locator('button[data-action="raise"]').isVisible()) {
         choices.push({ name: "raise", weight: 20 });
+    }
+    const actor = state.players.find((player) => player.id === state.currentPlayerId);
+    const canSafelyGoAllIn =
+        actor &&
+        state.players.filter((player) => player.id !== actor.id && player.chips > actor.chips)
+            .length >= 2;
+    if (canSafelyGoAllIn && (await page.locator('button[data-action="allin"]').isVisible())) {
+        choices.push({ name: "allin", weight: 4 });
     }
     choices.push({ name: "fold", weight: 12 });
 
@@ -278,7 +291,7 @@ function assertStateInvariants(state: GameState): void {
     ).toBe(STARTING_CHIPS * PLAYER_COUNT);
 
     const currentPlayer = state.players.find((player) => player.id === state.currentPlayerId);
-    if (state.phase === "waiting" || state.phase === "showdown") {
+    if (state.phase === "waiting" || state.phase === "showdown" || isBettingRoundComplete(state)) {
         expect(state.currentPlayerId).toBeNull();
     } else {
         expect(currentPlayer?.isActive).toBe(true);

@@ -8,7 +8,8 @@ const sshHost = process.argv[2];
 const attempts = Number(process.argv[3] ?? process.env.CROSS_NETWORK_ATTEMPTS ?? 5);
 const appUrl = process.env.CROSS_NETWORK_APP_URL ?? "https://woohp.github.io/poker/";
 const settleMs = Number(process.env.CROSS_NETWORK_SETTLE_MS ?? 12_000);
-const controlPath = join(tmpdir(), "poker-cross-network-%C");
+// Keep under macOS's 104-byte Unix domain socket path limit (tmpdir() + %C exceeds it).
+const controlPath = "/tmp/pcn-%C";
 const remoteDir = "/tmp/poker-cross-network";
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 

@@ -271,3 +271,92 @@ test("digital hole cards arrive from a Chromium host to a Firefox guest", async 
         await Promise.all([guestBrowser.close(), hostBrowser.close()]);
     }
 });
+
+test("host refresh in the waiting room does not resurrect a departed player", async ({
+    browser,
+}) => {
+    const contexts = await Promise.all(Array.from({ length: 3 }, () => browser.newContext()));
+    const [host, departing, staying] = await Promise.all(
+        contexts.map((context) => context.newPage()),
+    );
+
+    try {
+        const roomCode = await createRoom(host!, "Host");
+        await joinRoom(host!, departing!, roomCode, "Departing", 2);
+        await joinRoom(host!, staying!, roomCode, "Staying", 3);
+
+        await departing!.getByText("Leave Game", { exact: true }).click();
+        await expect(host!.getByText("Players (2/10)")).toBeVisible({ timeout: 5_000 });
+        await expect(host!.getByText("Departing", { exact: true })).not.toBeVisible();
+
+        await host!.reload();
+        await expect(host!.getByText("Waiting Room", { exact: true })).toBeVisible({
+            timeout: 15_000,
+        });
+        await expect(host!.getByText("Staying", { exact: true })).toBeVisible({ timeout: 10_000 });
+        await host!.waitForTimeout(1_000);
+        await expect(host!.getByText("Players (2/10)")).toBeVisible();
+        await expect(host!.getByText("Departing", { exact: true })).not.toBeVisible();
+    } finally {
+        await Promise.all(contexts.map((context) => context.close()));
+    }
+});
+
+test("host can fold for an absent player and sit them out between hands", async ({ browser }) => {
+    const contexts = await Promise.all(Array.from({ length: 3 }, () => browser.newContext()));
+    const [host, second, third] = await Promise.all(contexts.map((context) => context.newPage()));
+
+    try {
+        const roomCode = await createRoom(host!, "Host", { digital: true });
+        await joinRoom(host!, second!, roomCode, "Second", 2);
+        await joinRoom(host!, third!, roomCode, "Third", 3);
+
+        await host!.getByText("Start Game", { exact: true }).click();
+        // Hand 1 with 3 players: Second is dealer, Third is SB, Host is BB -> Second acts first.
+        await expect(host!.locator("button[data-host-fold]")).toContainText("Fold for Second");
+        await host!.locator("button[data-host-fold]").click();
+
+        await expect(third!.locator('button[data-action="fold"]')).toBeVisible();
+        await third!.locator('button[data-action="fold"]').click();
+        await expect(host!.getByText("New Hand", { exact: true })).toBeVisible({ timeout: 5_000 });
+
+        // Sit out Second before Hand 2 and verify they are skipped.
+        const secondId = await second!.evaluate(() => sessionStorage.getItem("poker-peer-id"));
+        expect(secondId).toBeTruthy();
+        await host!.locator(`button[data-toggle-sit-out="${secondId}"]`).click();
+        await expect(host!.getByText("Sitting out", { exact: true })).toBeVisible();
+
+        await host!.getByText("New Hand", { exact: true }).click();
+        await expect(host!.getByText("preflop", { exact: true })).toBeVisible({ timeout: 5_000 });
+        const secondActive = await host!.evaluate(
+            (id) =>
+                (
+                    window as Window & {
+                        __pokerGameState?: { players: Array<{ id: string; isActive: boolean }> };
+                    }
+                ).__pokerGameState?.players.find((player) => player.id === id)?.isActive,
+            secondId,
+        );
+        expect(secondActive).toBe(false);
+    } finally {
+        await Promise.all(contexts.map((context) => context.close()));
+    }
+});
+
+test("all-in runout advances to showdown in digital mode", async ({ browser }) => {
+    const { host, guest, close } = await joinGame(browser, { digital: true });
+
+    try {
+        await host.getByText("Start Game", { exact: true }).click();
+        await expect(guest.locator('button[data-action="allin"]')).toBeVisible();
+        await guest.locator('button[data-action="allin"]').click();
+
+        await expect(host.locator('button[data-action="call"]')).toBeVisible();
+        await host.locator('button[data-action="call"]').click();
+
+        await expect(host.getByText("showdown", { exact: true })).toBeVisible({ timeout: 10_000 });
+        await expect(guest.getByText("showdown", { exact: true })).toBeVisible({ timeout: 10_000 });
+    } finally {
+        await close();
+    }
+});
