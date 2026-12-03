@@ -271,12 +271,16 @@ describe("PokerEventSchema", () => {
         expect(v.parse(v.array(PokerEventSchema), persisted)).toEqual(events);
     });
 
-    it("rejects unknown discriminants and malformed fields", () => {
-        const malformed = [
-            { type: "unknown" },
-            event({ type: "unknown" }),
+    it.each([
+        ["an unknown event type", { type: "unknown" }],
+        ["an unknown command type", event({ type: "unknown" })],
+        [
+            "a non-string player name",
             event({ type: "add-player", playerId: "guest", playerName: 123 }),
-            event({ type: "advance-phase", cards: ["Ah", "1x"] }),
+        ],
+        ["an invalid card", event({ type: "advance-phase", cards: ["Ah", "1x"] })],
+        [
+            "a fractional raise",
             event({
                 type: "player-action",
                 playerId: "host",
@@ -284,8 +288,12 @@ describe("PokerEventSchema", () => {
                 action: "raise",
                 amount: 2.5,
             }),
+        ],
+        [
+            "a non-boolean trust flag",
             event({ type: "start-hand" }, { actorId: "host", trusted: 1 }),
-        ];
-        for (const value of malformed) expect(v.is(PokerEventSchema, value)).toBe(false);
+        ],
+    ])("rejects %s", (_case, value) => {
+        expect(v.is(PokerEventSchema, value)).toBe(false);
     });
 });

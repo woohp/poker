@@ -27,16 +27,14 @@ describe("toEngineCommand", () => {
         });
     });
 
-    it("rejects malformed fields from a peer", () => {
-        const malformed = [
-            { amount: 30.5 },
-            { amount: "30" },
-            { action: "bet" },
-            { round: "1" },
-            { commandId: 7 },
-        ];
-        for (const fields of malformed) {
-            expect(toEngineCommand({ ...message, ...fields } as ActionMessage)).toBeUndefined();
-        }
+    it.each([
+        ["a fractional amount", { amount: 30.5 }],
+        ["a string amount", { amount: "30" }],
+        ["an unknown action", { action: "bet" }],
+        ["a string round", { round: "1" }],
+        ["a non-string command ID", { commandId: 7 }],
+        ["a fractional revision", { expectedRevision: 1.5 }],
+    ])("rejects %s from a peer", (_case, fields) => {
+        expect(toEngineCommand({ ...message, ...fields } as ActionMessage)).toBeUndefined();
     });
 });

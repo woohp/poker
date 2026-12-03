@@ -110,43 +110,48 @@ describe("session and game persistence", () => {
         expect(() => loadGame()).toThrow("Unsupported saved game format");
     });
 
-    it("rejects saved games with malformed or empty history entries", () => {
-        const save = (history: unknown) =>
-            localStorage.setItem(
-                "poker_game_state",
-                JSON.stringify({
-                    version: SAVED_GAME_VERSION,
-                    roomCode: "ROOM123",
-                    config: {
-                        game: {
-                            mode: "physical",
-                            startingChips: 1000,
-                            smallBlind: 5,
-                            bigBlind: 10,
-                            ante: 0,
-                        },
-                        hostPlayerName: "Host",
-                        hostPeerId: "host",
-                    },
-                    history,
-                }),
-            );
-
-        save([{ commandId: "command-1", events: [] }]);
-        expect(() => loadGame()).toThrow("Unsupported saved game format");
-
-        save([
+    it.each([
+        ["an empty history entry", { history: [{ commandId: "command-1", events: [] }] }],
+        [
+            "an unknown command",
             {
-                commandId: "command-1",
-                events: [
+                history: [
                     {
-                        type: "command-executed",
-                        command: { type: "unknown" },
-                        context: { actorId: "host", trusted: true },
+                        commandId: "command-1",
+                        events: [
+                            {
+                                type: "command-executed",
+                                command: { type: "unknown" },
+                                context: { actorId: "host", trusted: true },
+                            },
+                        ],
                     },
                 ],
             },
-        ]);
+        ],
+        ["a malformed dealer", { dealer: { round: 1, deck: ["1x"], hands: [] } }],
+    ])("rejects saved games with %s", (_case, fields) => {
+        localStorage.setItem(
+            "poker_game_state",
+            JSON.stringify({
+                version: SAVED_GAME_VERSION,
+                roomCode: "ROOM123",
+                config: {
+                    game: {
+                        mode: "physical",
+                        startingChips: 1000,
+                        smallBlind: 5,
+                        bigBlind: 10,
+                        ante: 0,
+                    },
+                    hostPlayerName: "Host",
+                    hostPeerId: "host",
+                },
+                history: [],
+                ...fields,
+            }),
+        );
+
         expect(() => loadGame()).toThrow("Unsupported saved game format");
     });
 

@@ -16,7 +16,9 @@ import { isValidCard } from "./poker";
 import { GAME_MODES, PLAYER_ACTIONS, type Card, type GameState, type RevealedHand } from "./types";
 
 const IntegerSchema = v.pipe(v.number(), v.safeInteger());
-const CardSchema = v.custom<Card>((value) => typeof value === "string" && isValidCard(value));
+export const CardSchema = v.custom<Card>(
+    (value) => typeof value === "string" && isValidCard(value),
+);
 const CardsSchema = v.pipe(v.array(CardSchema), v.readonly());
 const WinnersByPotSchema = v.pipe(v.array(v.pipe(v.array(v.string()), v.readonly())), v.readonly());
 

@@ -1,4 +1,7 @@
 import type { GameSnapshot as EngineGameSnapshot } from "./gameEngine";
+import type { ActionMessage } from "./pokerProtocol";
+
+export type { ActionMessage };
 
 /**
  * Poker Game Types
@@ -65,16 +68,6 @@ export interface GameState {
 
 export const PLAYER_ACTIONS = ["fold", "check", "call", "raise", "allin"] as const;
 export type PlayerAction = (typeof PLAYER_ACTIONS)[number];
-
-export interface ActionMessage {
-    type: "action";
-    commandId: string;
-    playerId: string;
-    round: number;
-    expectedRevision: number;
-    action: PlayerAction;
-    amount?: number;
-}
 
 export interface HoleCardsRequestMessage {
     type: "requestHoleCards";

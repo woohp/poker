@@ -2,6 +2,7 @@ import type { DealerState } from "./dealer";
 import type { GameHistoryEntry } from "./gameEngine";
 import * as v from "valibot";
 import {
+    CardSchema,
     PokerEventSchema,
     PokerGameConfigSchema,
     validatePokerGameConfigError,
@@ -22,6 +23,32 @@ export interface SavedGame {
     history: readonly GameHistoryEntry<PokerEvent>[];
     dealer?: DealerState;
 }
+
+const SavedGameSchema = v.object({
+    version: v.literal(SAVED_GAME_VERSION),
+    roomCode: v.pipe(
+        v.string(),
+        v.check((roomCode) => roomCode.trim().length > 0),
+    ),
+    config: v.pipe(
+        PokerGameConfigSchema,
+        v.check((config) => validatePokerGameConfigError(config) === null),
+    ),
+    history: v.array(
+        v.object({
+            commandId: v.string(),
+            events: v.pipe(v.array(PokerEventSchema), v.minLength(1)),
+        }),
+    ),
+    // `restoreDealer` checks that the dealer state is consistent with the game.
+    dealer: v.optional(
+        v.object({
+            round: v.number(),
+            deck: v.array(CardSchema),
+            hands: v.array(v.tuple([v.string(), v.array(CardSchema)])),
+        }),
+    ),
+});
 
 export interface SavedGuestSeat {
     roomCode: string;
@@ -67,11 +94,11 @@ export function loadGame(): SavedGame | null {
     const saved = localStorage.getItem(GAME_STORAGE_KEY);
     if (!saved) return null;
 
-    const parsed = JSON.parse(saved) as unknown;
-    if (!isSavedGame(parsed)) {
+    const result = v.safeParse(SavedGameSchema, JSON.parse(saved));
+    if (!result.success) {
         throw new Error("Unsupported saved game format");
     }
-    return parsed;
+    return result.output;
 }
 
 export function clearGame(): void {
@@ -118,23 +145,6 @@ export function loadGuestSeats(): SavedGuestSeat[] {
         console.error("Failed to load guest seats:", error);
         return [];
     }
-}
-
-const HistorySchema = v.array(
-    v.object({
-        commandId: v.string(),
-        events: v.pipe(v.array(PokerEventSchema), v.minLength(1)),
-    }),
-);
-
-function isSavedGame(value: unknown): value is SavedGame {
-    if (!isRecord(value) || value["version"] !== SAVED_GAME_VERSION) return false;
-    if (typeof value["roomCode"] !== "string" || !value["roomCode"].trim()) return false;
-    return isValidPokerGameConfig(value["config"]) && v.is(HistorySchema, value["history"]);
-}
-
-function isValidPokerGameConfig(value: unknown): value is PokerGameConfig {
-    return v.is(PokerGameConfigSchema, value) && validatePokerGameConfigError(value) === null;
 }
 
 function isSavedGuestSeat(value: unknown): value is SavedGuestSeat {

@@ -7,7 +7,7 @@ import {
     type PokerEvent,
     type PokerRejectionReason,
 } from "./pokerGame";
-import type { ActionMessage, CommandResultMessage, GameState } from "./types";
+import type { CommandResultMessage, GameState } from "./types";
 
 export type PokerEngine = GameEngine<
     GameState,
@@ -25,6 +25,8 @@ const ActionMessageSchema = v.object({
     commandId: v.string(),
     expectedRevision: v.pipe(v.number(), v.safeInteger()),
 });
+
+export type ActionMessage = v.InferOutput<typeof ActionMessageSchema>;
 
 /** Returns undefined when a peer sent a malformed action. */
 export function toEngineCommand(message: ActionMessage): GameCommand<PokerCommand> | undefined {

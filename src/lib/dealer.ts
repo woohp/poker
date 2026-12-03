@@ -1,5 +1,5 @@
 import { calculatePotAllocations, communityCardsAfter } from "./gameLogic";
-import { compareHands, createShuffledDeck, evaluateHand, isValidCard } from "./poker";
+import { compareHands, createShuffledDeck, evaluateHand } from "./poker";
 import type { Card, GamePhase, GameState, RevealedHand } from "./types";
 
 /** Host-private digital dealer state for the current hand. */
@@ -80,7 +80,6 @@ export function restoreDealer(
         saved.hands.length !== activePlayerIds.length ||
         activePlayerIds.some((playerId) => holeCardsFor(saved, playerId)?.length !== 2) ||
         allCards.length !== 52 ||
-        !allCards.every(isValidCard) ||
         new Set(allCards).size !== allCards.length
     ) {
         throw new Error("Invalid digital dealer state");
