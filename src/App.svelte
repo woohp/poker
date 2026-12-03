@@ -41,7 +41,7 @@ import {
     clearGuestSeat,
     clearSession,
     loadGame,
-    loadGuestSeat,
+    loadGuestSeats,
     loadSession,
     saveGame,
     saveGuestSeat,
@@ -50,6 +50,13 @@ import {
     type SavedGame,
     type SavedGuestSeat,
 } from "./lib/persistence";
+import {
+    acquireTabLock,
+    hostLockName,
+    isTabLockHeld,
+    seatLockName,
+    type ReleaseTabLock,
+} from "./lib/tabLock";
 import { formatCard } from "./lib/poker";
 import { navigate, parseRoute, type Route } from "./lib/router";
 import type {
@@ -108,7 +115,11 @@ let rejoinPending = false;
 let leaving = false;
 let tableClosed = $state(false);
 let resumableHostGame = $state.raw<SavedGame | null>(null);
-let guestSeatsVersion = $state(0);
+let savedGuestSeats = $state<SavedGuestSeat[]>([]);
+let hostLockHeldElsewhere = $state(false);
+let guestSeatLockHeldElsewhere = $state(false);
+let lockRefreshCounter = $state(0);
+let releaseActiveTabLock: ReleaseTabLock | null = null;
 let rejoiningSavedSeat = false;
 
 const gameState = $derived(gameSnapshot?.state ?? null);
@@ -149,9 +160,8 @@ const canToggleSitOut = $derived(
         (gameState.phase === "waiting" || (gameState.phase === "showdown" && gameState.pot === 0)),
 );
 const savedGuestSeat = $derived.by(() => {
-    void guestSeatsVersion;
     const code = joinCode.trim();
-    return code ? loadGuestSeat(code) : null;
+    return code ? (savedGuestSeats.find((entry) => entry.roomCode === code) ?? null) : null;
 });
 const matchingHostGame = $derived(
     resumableHostGame && resumableHostGame.roomCode === joinCode.trim() ? resumableHostGame : null,
@@ -165,16 +175,24 @@ onMount(() => {
         }
     }
 
+    function handleVisibilityChange() {
+        if (document.visibilityState === "visible") {
+            lockRefreshCounter += 1;
+        }
+    }
+
     function cleanupListeners() {
         window.removeEventListener("hashchange", syncRoute);
         window.removeEventListener("popstate", syncRoute);
         window.removeEventListener("pagehide", announceDeparture);
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
     }
 
     syncRoute();
     window.addEventListener("hashchange", syncRoute);
     window.addEventListener("popstate", syncRoute);
     window.addEventListener("pagehide", announceDeparture);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     let saved: SavedGame | null = null;
     try {
@@ -184,6 +202,7 @@ onMount(() => {
         errorMessage = "The saved game is from an unsupported version and cannot be restored.";
     }
     resumableHostGame = saved;
+    savedGuestSeats = loadGuestSeats();
     const session = loadSession();
     const savedPeerId = loadStablePeerId();
 
@@ -200,7 +219,10 @@ onMount(() => {
             session &&
             savedPeerId &&
             route.roomCode === session.roomCode &&
-            (!session.isHost || (saved && saved.config.hostPeerId === savedPeerId))
+            (!session.isHost ||
+                (saved &&
+                    saved.roomCode === session.roomCode &&
+                    saved.config.hostPeerId === savedPeerId))
         ) {
             playerName = session.playerName;
             localPlayerId = savedPeerId;
@@ -242,6 +264,40 @@ $effect(() => {
     }
 });
 
+$effect(() => {
+    void lockRefreshCounter;
+    const code = resumableHostGame?.roomCode;
+    if (!code || route.name === "room") {
+        hostLockHeldElsewhere = false;
+        return;
+    }
+    let cancelled = false;
+    hostLockHeldElsewhere = true;
+    void isTabLockHeld(hostLockName(code)).then((held) => {
+        if (!cancelled) hostLockHeldElsewhere = held;
+    });
+    return () => {
+        cancelled = true;
+    };
+});
+
+$effect(() => {
+    void lockRefreshCounter;
+    const seat = savedGuestSeat;
+    if (!seat || route.name === "room") {
+        guestSeatLockHeldElsewhere = false;
+        return;
+    }
+    let cancelled = false;
+    guestSeatLockHeldElsewhere = true;
+    void isTabLockHeld(seatLockName(seat.roomCode, seat.peerId)).then((held) => {
+        if (!cancelled) guestSeatLockHeldElsewhere = held;
+    });
+    return () => {
+        cancelled = true;
+    };
+});
+
 function announceDeparture() {
     peerManager?.announceDeparture();
 }
@@ -272,6 +328,8 @@ function disconnectPeerManager() {
     peerManager?.disconnect();
     peerManager = null;
     isConnectedToGame = false;
+    releaseActiveTabLock?.();
+    releaseActiveTabLock = null;
 }
 
 function setGameSnapshot(snapshot: GameSnapshot) {
@@ -325,7 +383,8 @@ function dispatchTrustedCommand(
 }
 
 function persistHistory() {
-    if (!isHost || !gameEngine || !pokerGameConfig || !roomCode) return;
+    if (!isHost || !gameEngine || !pokerGameConfig) return;
+    if (!roomCode) throw new Error("Missing room code");
     const savedGame: SavedGame = {
         version: SAVED_GAME_VERSION,
         roomCode,
@@ -338,26 +397,39 @@ function persistHistory() {
 }
 
 function resumeHostedGame() {
-    if (!resumableHostGame) return;
-    const saved = resumableHostGame;
+    let latestSaved: SavedGame | null = null;
+    try {
+        latestSaved = loadGame();
+    } catch {
+        clearGame();
+        resumableHostGame = null;
+        errorMessage = "The saved game is invalid and has been cleared.";
+        return;
+    }
+    if (!latestSaved) {
+        resumableHostGame = null;
+        return;
+    }
+
+    resumableHostGame = latestSaved;
     resetRoomState();
-    setStablePeerId(saved.config.hostPeerId);
-    playerName = saved.config.hostPlayerName;
-    localPlayerId = saved.config.hostPeerId;
-    roomCode = saved.roomCode;
+    setStablePeerId(latestSaved.config.hostPeerId);
+    playerName = latestSaved.config.hostPlayerName;
+    localPlayerId = latestSaved.config.hostPeerId;
+    roomCode = latestSaved.roomCode;
     isHost = true;
     saveSession({
         isHost: true,
-        roomCode: saved.roomCode,
-        playerName: saved.config.hostPlayerName,
+        roomCode: latestSaved.roomCode,
+        playerName: latestSaved.config.hostPlayerName,
     });
-    navigate({ name: "room", roomCode: saved.roomCode });
+    navigate({ name: "room", roomCode: latestSaved.roomCode });
     void restoreSession(
-        saved.roomCode,
-        saved.config.hostPlayerName,
-        saved.config.hostPeerId,
+        latestSaved.roomCode,
+        latestSaved.config.hostPlayerName,
+        latestSaved.config.hostPeerId,
         true,
-        saved,
+        latestSaved,
     );
 }
 
@@ -374,6 +446,22 @@ async function restoreSession(
     savedGame: SavedGame | null,
 ) {
     disconnectPeerManager();
+    const lockName = savedIsHost
+        ? hostLockName(savedRoomCode)
+        : seatLockName(savedRoomCode, savedPeerId);
+    const releaseLock = await acquireTabLock(lockName);
+    if (!releaseLock) {
+        isHost = false;
+        isLoading = false;
+        lockRefreshCounter += 1;
+        errorMessage = savedIsHost
+            ? "This game is already hosted in another tab."
+            : "That seat is already open in another tab.";
+        navigate(savedIsHost ? { name: "home" } : { name: "join", roomCode: savedRoomCode });
+        return;
+    }
+
+    releaseActiveTabLock = releaseLock;
     const manager = new PeerManager(handlePeerMessage, handleConnectionChange);
     peerManager = manager;
     persistenceFailed = false;
@@ -631,17 +719,15 @@ function handleClientMessage(message: PeerMessage, fromPeerId: string) {
                     roomCode,
                     playerName,
                 });
-                saveGuestSeat({
+                savedGuestSeats = saveGuestSeat({
                     roomCode,
                     peerId: message.playerId,
                     playerName,
                 });
-                guestSeatsVersion += 1;
             } else {
                 const targetCode = joinCode.trim() || roomCode;
                 if (wasRejoiningSeat && targetCode) {
-                    clearGuestSeat(targetCode);
-                    guestSeatsVersion += 1;
+                    savedGuestSeats = clearGuestSeat(targetCode);
                 }
                 errorMessage = message.message || "Failed to join game";
                 isLoading = false;
@@ -653,14 +739,17 @@ function handleClientMessage(message: PeerMessage, fromPeerId: string) {
         case "tableClosed": {
             if (!gameState || fromPeerId !== gameState.hostId) break;
             tableClosed = true;
+            isLoading = false;
             isConnectedToGame = false;
             pendingCommand = null;
             autoCheckRequested = false;
             commandFeedback = "";
             clearSession();
             if (roomCode) {
-                clearGuestSeat(roomCode);
-                guestSeatsVersion += 1;
+                savedGuestSeats = clearGuestSeat(roomCode);
+                if (route.name !== "room") {
+                    navigate({ name: "room", roomCode });
+                }
             }
             disconnectPeerManager();
             break;
@@ -741,6 +830,7 @@ async function createGame() {
         return;
     }
 
+    disconnectPeerManager();
     resetRoomState();
     isLoading = true;
     peerManager = new PeerManager(handlePeerMessage, handleConnectionChange);
@@ -748,6 +838,7 @@ async function createGame() {
 
     try {
         roomCode = await peerManager.createHost(peerId);
+        releaseActiveTabLock = await acquireTabLock(hostLockName(roomCode));
         isConnectedToGame = true;
         localPlayerId = peerId;
 
@@ -805,7 +896,17 @@ async function connectAsGuest(
     peerId: string,
     fromSavedSeat: boolean,
 ) {
+    disconnectPeerManager();
+    const releaseLock = await acquireTabLock(seatLockName(targetRoomCode, peerId));
+    if (!releaseLock) {
+        lockRefreshCounter += 1;
+        errorMessage = "That seat is already open in another tab.";
+        navigate({ name: "join", roomCode: targetRoomCode });
+        return;
+    }
+
     resetRoomState();
+    releaseActiveTabLock = releaseLock;
     rejoiningSavedSeat = fromSavedSeat;
     isLoading = true;
     const manager = new PeerManager(handlePeerMessage, handleConnectionChange);
@@ -1054,8 +1155,7 @@ async function leaveGame() {
         clearGame();
         resumableHostGame = null;
     } else if (previousRoomCode) {
-        clearGuestSeat(previousRoomCode);
-        guestSeatsVersion += 1;
+        savedGuestSeats = clearGuestSeat(previousRoomCode);
     }
     clearSession();
 }
@@ -1081,7 +1181,7 @@ async function leaveGame() {
                     <p class="text-slate-300 text-lg">Manage blinds, bets, pots, and payouts with one shared table state.</p>
                 </div>
 
-                {#if resumableHostGame}
+                {#if resumableHostGame && !hostLockHeldElsewhere}
                     <div class="mb-6 rounded-2xl border border-emerald-300/25 bg-emerald-400/10 p-4 text-left">
                         <p class="text-xs uppercase tracking-[0.18em] text-emerald-200 font-bold">Saved Hosted Game</p>
                         <p class="text-sm text-slate-200 mt-1 mb-3">
@@ -1243,7 +1343,7 @@ async function leaveGame() {
                 }}
             >
                 <h2 class="text-3xl font-black mb-6 text-white">Join Game</h2>
-                {#if matchingHostGame}
+                {#if matchingHostGame && !hostLockHeldElsewhere}
                     <div class="mb-5 rounded-2xl border border-emerald-300/25 bg-emerald-400/10 p-4">
                         <p class="text-sm text-slate-200 mb-3">
                             You hosted room <code class="font-bold text-white">{matchingHostGame.roomCode}</code> as {matchingHostGame.config.hostPlayerName}.
@@ -1257,7 +1357,7 @@ async function leaveGame() {
                             Resume as Host
                         </button>
                     </div>
-                {:else if savedGuestSeat}
+                {:else if savedGuestSeat && !guestSeatLockHeldElsewhere}
                     <div class="mb-5 rounded-2xl border border-emerald-300/25 bg-emerald-400/10 p-4">
                         <p class="text-sm text-slate-200 mb-3">
                             Rejoin your saved seat in room <code class="font-bold text-white">{savedGuestSeat.roomCode}</code>?
@@ -1403,7 +1503,9 @@ async function leaveGame() {
                         {/if}
                         {#if tableClosed}
                             <p class="mb-4 rounded-2xl bg-slate-950/70 border border-white/25 px-4 py-3 text-sm text-white text-center font-semibold" role="status">
-                                The host ended the game. Final chip counts are shown below.
+                                {gameState.pot > 0
+                                    ? `The host ended the game mid-hand (pot of ${gameState.pot} chips unawarded). Chip stacks are shown below.`
+                                    : "The host ended the game. Final chip counts are shown below."}
                             </p>
                         {:else if !isHost && !isConnectedToGame}
                             <p class="mb-4 rounded-2xl bg-amber-950/60 border border-amber-300/40 px-4 py-3 text-sm text-amber-100 text-center font-semibold" role="status">

@@ -4,7 +4,7 @@ import {
     clearGuestSeat,
     clearSession,
     loadGame,
-    loadGuestSeat,
+    loadGuestSeats,
     loadSession,
     SAVED_GAME_VERSION,
     saveGame,
@@ -77,27 +77,25 @@ describe("session and game persistence", () => {
 
     it("saves, loads, and clears guest seats by room code", () => {
         saveGuestSeat({ roomCode: "ROOM1", peerId: "peer-1", playerName: "Alice" });
-        saveGuestSeat({ roomCode: "ROOM2", peerId: "peer-2", playerName: "Bob" });
-
-        expect(loadGuestSeat("ROOM1")).toEqual({
-            roomCode: "ROOM1",
-            peerId: "peer-1",
-            playerName: "Alice",
-        });
-        expect(loadGuestSeat("ROOM2")).toEqual({
+        const afterSecond = saveGuestSeat({
             roomCode: "ROOM2",
             peerId: "peer-2",
             playerName: "Bob",
         });
-        expect(loadGuestSeat("MISSING")).toBeNull();
 
-        clearGuestSeat("ROOM1");
-        expect(loadGuestSeat("ROOM1")).toBeNull();
-        expect(loadGuestSeat("ROOM2")?.playerName).toBe("Bob");
+        expect(afterSecond).toEqual([
+            { roomCode: "ROOM2", peerId: "peer-2", playerName: "Bob" },
+            { roomCode: "ROOM1", peerId: "peer-1", playerName: "Alice" },
+        ]);
+        expect(loadGuestSeats()).toEqual(afterSecond);
+
+        const afterClear = clearGuestSeat("ROOM1");
+        expect(afterClear).toEqual([{ roomCode: "ROOM2", peerId: "peer-2", playerName: "Bob" }]);
+        expect(loadGuestSeats()).toEqual(afterClear);
     });
 
     it("ignores malformed saved guest seats", () => {
         localStorage.setItem("poker_guest_seats", JSON.stringify([{ roomCode: "ROOM1" }]));
-        expect(loadGuestSeat("ROOM1")).toBeNull();
+        expect(loadGuestSeats()).toEqual([]);
     });
 });

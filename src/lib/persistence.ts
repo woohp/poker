@@ -71,26 +71,22 @@ export function clearGame(): void {
     localStorage.removeItem(GAME_STORAGE_KEY);
 }
 
-export function saveGuestSeat(seat: SavedGuestSeat): void {
+export function saveGuestSeat(seat: SavedGuestSeat): SavedGuestSeat[] {
+    const seats = [
+        seat,
+        ...loadGuestSeats().filter((entry) => entry.roomCode !== seat.roomCode),
+    ].slice(0, MAX_SAVED_GUEST_SEATS);
     try {
-        const seats = loadGuestSeats().filter((entry) => entry.roomCode !== seat.roomCode);
-        seats.unshift(seat);
-        localStorage.setItem(
-            GUEST_SEATS_STORAGE_KEY,
-            JSON.stringify(seats.slice(0, MAX_SAVED_GUEST_SEATS)),
-        );
+        localStorage.setItem(GUEST_SEATS_STORAGE_KEY, JSON.stringify(seats));
     } catch (error) {
         console.error("Failed to save guest seat:", error);
     }
+    return seats;
 }
 
-export function loadGuestSeat(roomCode: string): SavedGuestSeat | null {
-    return loadGuestSeats().find((entry) => entry.roomCode === roomCode) ?? null;
-}
-
-export function clearGuestSeat(roomCode: string): void {
+export function clearGuestSeat(roomCode: string): SavedGuestSeat[] {
+    const seats = loadGuestSeats().filter((entry) => entry.roomCode !== roomCode);
     try {
-        const seats = loadGuestSeats().filter((entry) => entry.roomCode !== roomCode);
         if (seats.length === 0) {
             localStorage.removeItem(GUEST_SEATS_STORAGE_KEY);
         } else {
@@ -99,9 +95,10 @@ export function clearGuestSeat(roomCode: string): void {
     } catch (error) {
         console.error("Failed to clear guest seat:", error);
     }
+    return seats;
 }
 
-function loadGuestSeats(): SavedGuestSeat[] {
+export function loadGuestSeats(): SavedGuestSeat[] {
     try {
         const raw = localStorage.getItem(GUEST_SEATS_STORAGE_KEY);
         if (!raw) return [];

@@ -379,8 +379,15 @@ test("host can resume a closed tab and guests see a clean notice when host ends 
         const guestHand = guest.getByText("Your hand", { exact: true }).locator("..");
         await expect(guestHand).toBeVisible({ timeout: 5_000 });
 
-        // Simulate host closing their tab and opening a fresh tab (sessionStorage wiped, localStorage kept).
+        // While the original host tab is alive, a second tab in the same browser must not offer Resume.
         const hostContext = host.context();
+        const secondHostTab = await hostContext.newPage();
+        await secondHostTab.goto("./");
+        await expect(secondHostTab.getByText("Create Game", { exact: true })).toBeVisible();
+        await expect(secondHostTab.locator("button[data-resume-host]")).toHaveCount(0);
+        await secondHostTab.close();
+
+        // Simulate host closing their tab and opening a fresh tab (sessionStorage wiped, localStorage kept).
         await host.close();
         await expect(guest.getByText("Reconnecting to host…")).toBeVisible({ timeout: 10_000 });
 
@@ -397,10 +404,12 @@ test("host can resume a closed tab and guests see a clean notice when host ends 
             timeout: 10_000,
         });
 
-        // Host explicitly ends the game: guest sees final-standings notice instead of reconnecting.
+        // Host explicitly ends the game mid-hand: guest sees pot + stacks notice instead of reconnecting.
         await resumedHost.getByText("Leave Game", { exact: true }).click();
         await expect(
-            guest.getByText("The host ended the game. Final chip counts are shown below."),
+            guest.getByText(
+                "The host ended the game mid-hand (pot of 20 chips unawarded). Chip stacks are shown below.",
+            ),
         ).toBeVisible({ timeout: 10_000 });
         await expect(guest.getByText("Back to Home", { exact: true })).toBeVisible();
         await expect(guest.locator("button[data-action]")).toHaveCount(0);
@@ -421,8 +430,15 @@ test("a guest who closes their tab mid-hand can rejoin their seat with hole card
         await expect(guestHand).toBeVisible({ timeout: 5_000 });
         const originalHandText = await guestHand.textContent();
 
-        // Simulate guest closing their tab and reopening the room link in a new tab.
+        // While the original guest tab is alive, a second tab in the same browser must not offer Rejoin.
         const guestContext = guest.context();
+        const secondGuestTab = await guestContext.newPage();
+        await secondGuestTab.goto(`./#/room/${roomCode}`);
+        await expect(secondGuestTab.getByText("Join Game", { exact: true })).toBeVisible();
+        await expect(secondGuestTab.locator("button[data-rejoin-seat]")).toHaveCount(0);
+        await secondGuestTab.close();
+
+        // Simulate guest closing their tab and reopening the room link in a new tab.
         await guest.close();
 
         const returnedGuest = await guestContext.newPage();
