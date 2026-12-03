@@ -1,9 +1,9 @@
+import * as v from "valibot";
 import { describe, expect, it } from "vite-plus/test";
 import {
     PokerGame,
     decidePokerCommand,
-    decodeActionCommand,
-    decodeEvent,
+    PokerEventSchema,
     type PokerCommand,
     type PokerCommandContext,
     type PokerEvent,
@@ -242,60 +242,54 @@ describe("PokerGame", () => {
     });
 });
 
-describe("decoding untrusted input", () => {
-    it("round-trips persisted events", () => {
-        const game = new PokerGame(config);
-        const events = [
-            ...execute(
-                game,
-                { type: "add-player", playerId: "guest", playerName: "Guest" },
-                { actorId: "host", trusted: true },
-            ),
-            ...execute(game, { type: "start-hand" }, { actorId: "host", trusted: true }),
-            ...execute(game, createFoldCommand(game), { actorId: "guest" }),
-        ];
+describe("PokerEventSchema", () => {
+    const host = { actorId: "host", trusted: true };
+    const event = (command: unknown, context: unknown = host) => ({
+        type: "command-executed",
+        command,
+        context,
+    });
 
-        const persisted: unknown[] = JSON.parse(JSON.stringify(events));
-        expect(persisted.map(decodeEvent)).toEqual(events);
+    it("round-trips persisted events of every command type", () => {
+        const commands: PokerCommand[] = [
+            { type: "add-player", playerId: "guest", playerName: "Guest" },
+            { type: "set-sitting-out", playerId: "guest", sittingOut: true },
+            { type: "remove-player", playerId: "guest" },
+            { type: "start-hand" },
+            { type: "player-action", playerId: "host", round: 1, action: "raise", amount: 30 },
+            {
+                type: "advance-phase",
+                cards: ["2c", "7d"],
+                winnersByPot: [["host"], ["host", "guest"]],
+                revealedHands: [{ playerId: "host", cards: ["Ah", "Kh"], handName: "Pair" }],
+            },
+            { type: "record-outcome", winnersByPot: [["guest"]] },
+        ];
+        const events: PokerEvent[] = commands.map((command) => ({
+            type: "command-executed",
+            command,
+            context: { actorId: "host", trusted: true },
+        }));
+
+        const persisted: unknown = JSON.parse(JSON.stringify(events));
+        expect(v.parse(v.array(PokerEventSchema), persisted)).toEqual(events);
     });
 
     it("rejects unknown discriminants and malformed fields", () => {
-        const context = { actorId: "host", trusted: true };
-        const command = (fields: object) => ({
-            type: "command-executed",
-            command: fields,
-            context,
-        });
-
-        expect(decodeEvent({ type: "unknown" })).toBeUndefined();
-        expect(decodeEvent(command({ type: "unknown" }))).toBeUndefined();
-        expect(
-            decodeEvent(command({ type: "add-player", playerId: "guest", playerName: 123 })),
-        ).toBeUndefined();
-        expect(
-            decodeEvent(command({ type: "advance-phase", cards: ["Ah", "1x"] })),
-        ).toBeUndefined();
-        expect(
-            decodeEvent({
-                ...command({ type: "start-hand" }),
-                context: { actorId: "host", trusted: 1 },
+        const malformed = [
+            { type: "unknown" },
+            event({ type: "unknown" }),
+            event({ type: "add-player", playerId: "guest", playerName: 123 }),
+            event({ type: "advance-phase", cards: ["Ah", "1x"] }),
+            event({
+                type: "player-action",
+                playerId: "host",
+                round: 1,
+                action: "raise",
+                amount: 2.5,
             }),
-        ).toBeUndefined();
-    });
-
-    it("decodes a peer action only when its fields are well formed", () => {
-        const action = { type: "action", playerId: "guest", round: 1, action: "raise", amount: 30 };
-
-        expect(decodeActionCommand(action)).toEqual({ ...action, type: "player-action" });
-        expect(decodeActionCommand({ ...action, amount: undefined })).toEqual({
-            type: "player-action",
-            playerId: "guest",
-            round: 1,
-            action: "raise",
-        });
-        expect(decodeActionCommand({ ...action, amount: 30.5 })).toBeUndefined();
-        expect(decodeActionCommand({ ...action, amount: "30" })).toBeUndefined();
-        expect(decodeActionCommand({ ...action, action: "bet" })).toBeUndefined();
-        expect(decodeActionCommand({ ...action, round: "1" })).toBeUndefined();
+            event({ type: "start-hand" }, { actorId: "host", trusted: 1 }),
+        ];
+        for (const value of malformed) expect(v.is(PokerEventSchema, value)).toBe(false);
     });
 });

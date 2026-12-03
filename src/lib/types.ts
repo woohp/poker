@@ -6,7 +6,8 @@ import type { GameSnapshot as EngineGameSnapshot } from "./gameEngine";
 
 export type Card =
     `${"2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "T" | "J" | "Q" | "K" | "A"}${"c" | "d" | "h" | "s"}`;
-export type GameMode = "physical" | "digital";
+export const GAME_MODES = ["physical", "digital"] as const;
+export type GameMode = (typeof GAME_MODES)[number];
 
 export interface RevealedHand {
     readonly playerId: string;
@@ -62,7 +63,8 @@ export interface GameState {
     readonly lastPayouts: readonly Payout[];
 }
 
-export type PlayerAction = "fold" | "check" | "call" | "raise" | "allin";
+export const PLAYER_ACTIONS = ["fold", "check", "call", "raise", "allin"] as const;
+export type PlayerAction = (typeof PLAYER_ACTIONS)[number];
 
 export interface ActionMessage {
     type: "action";

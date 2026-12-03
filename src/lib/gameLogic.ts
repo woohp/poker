@@ -318,6 +318,7 @@ function applyBet(
         case "raise": {
             if (
                 amount === undefined ||
+                !Number.isSafeInteger(amount) ||
                 amount < state.currentBet + state.minRaise ||
                 amount - player.currentBet > player.chips
             ) {

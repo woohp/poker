@@ -548,12 +548,16 @@ function handleHostMessage(message: PeerMessage, fromPeerId: string) {
 
     switch (message.type) {
         case "join": {
-            if (message.peerId !== fromPeerId) {
+            if (
+                message.peerId !== fromPeerId ||
+                typeof message.playerName !== "string" ||
+                typeof message.requestId !== "string"
+            ) {
                 peerManager?.sendToPeer(fromPeerId, {
                     type: "joinResponse",
                     requestId: message.requestId,
                     accepted: false,
-                    message: "Invalid player identity",
+                    message: "Invalid join request",
                 });
                 return;
             }
@@ -587,16 +591,6 @@ function handleHostMessage(message: PeerMessage, fromPeerId: string) {
                     requestId: message.requestId,
                     accepted: false,
                     message: "Game already in progress",
-                });
-                return;
-            }
-
-            if (typeof message.playerName !== "string") {
-                peerManager?.sendToPeer(fromPeerId, {
-                    type: "joinResponse",
-                    requestId: message.requestId,
-                    accepted: false,
-                    message: "Invalid join request",
                 });
                 return;
             }

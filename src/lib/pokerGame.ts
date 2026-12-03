@@ -13,44 +13,76 @@ import {
     startNewHand,
 } from "./gameLogic";
 import { isValidCard } from "./poker";
-import type { Card, GameConfig, GameState, PlayerAction, RevealedHand } from "./types";
+import { GAME_MODES, PLAYER_ACTIONS, type Card, type GameState, type RevealedHand } from "./types";
 
-export interface PokerGameConfig {
-    game: GameConfig;
-    hostPlayerName: string;
-    hostPeerId: string;
-}
+const IntegerSchema = v.pipe(v.number(), v.safeInteger());
+const CardSchema = v.custom<Card>((value) => typeof value === "string" && isValidCard(value));
+const CardsSchema = v.pipe(v.array(CardSchema), v.readonly());
+const WinnersByPotSchema = v.pipe(v.array(v.pipe(v.array(v.string()), v.readonly())), v.readonly());
 
-export type PokerCommand =
-    | {
-          type: "player-action";
-          playerId: string;
-          round: number;
-          action: PlayerAction;
-          amount?: number;
-      }
-    | { type: "add-player"; playerId: string; playerName: string }
-    | { type: "remove-player"; playerId: string }
-    | { type: "set-sitting-out"; playerId: string; sittingOut: boolean }
-    | { type: "start-hand" }
-    | {
-          type: "advance-phase";
-          cards: readonly Card[];
-          winnersByPot?: readonly (readonly string[])[];
-          revealedHands?: readonly RevealedHand[];
-      }
-    | { type: "record-outcome"; winnersByPot: readonly (readonly string[])[] };
+export const PlayerActionCommandSchema = v.object({
+    type: v.literal("player-action"),
+    playerId: v.string(),
+    round: IntegerSchema,
+    action: v.picklist(PLAYER_ACTIONS),
+    amount: v.optional(IntegerSchema),
+});
 
-export interface PokerCommandContext {
-    actorId: string;
-    trusted?: boolean;
-}
+const PokerCommandSchema = v.variant("type", [
+    PlayerActionCommandSchema,
+    v.object({ type: v.literal("add-player"), playerId: v.string(), playerName: v.string() }),
+    v.object({ type: v.literal("remove-player"), playerId: v.string() }),
+    v.object({
+        type: v.literal("set-sitting-out"),
+        playerId: v.string(),
+        sittingOut: v.boolean(),
+    }),
+    v.object({ type: v.literal("start-hand") }),
+    v.object({
+        type: v.literal("advance-phase"),
+        cards: CardsSchema,
+        winnersByPot: v.optional(WinnersByPotSchema),
+        revealedHands: v.optional(
+            v.pipe(
+                v.array(
+                    v.object({ playerId: v.string(), cards: CardsSchema, handName: v.string() }),
+                ),
+                v.readonly(),
+            ),
+        ),
+    }),
+    v.object({ type: v.literal("record-outcome"), winnersByPot: WinnersByPotSchema }),
+]);
 
-export interface PokerEvent {
-    type: "command-executed";
-    command: PokerCommand;
-    context: PokerCommandContext;
-}
+const PokerCommandContextSchema = v.object({
+    actorId: v.string(),
+    trusted: v.optional(v.boolean()),
+});
+
+/** Validates persisted history events. */
+export const PokerEventSchema = v.object({
+    type: v.literal("command-executed"),
+    command: PokerCommandSchema,
+    context: PokerCommandContextSchema,
+});
+
+/** Validates the shape of a saved configuration; `validatePokerGameConfigError` checks its values. */
+export const PokerGameConfigSchema = v.object({
+    game: v.object({
+        mode: v.picklist(GAME_MODES),
+        startingChips: v.number(),
+        smallBlind: v.number(),
+        bigBlind: v.number(),
+        ante: v.number(),
+    }),
+    hostPlayerName: v.string(),
+    hostPeerId: v.string(),
+});
+
+export type PokerCommand = v.InferOutput<typeof PokerCommandSchema>;
+export type PokerCommandContext = v.InferOutput<typeof PokerCommandContextSchema>;
+export type PokerEvent = v.InferOutput<typeof PokerEventSchema>;
+export type PokerGameConfig = v.InferOutput<typeof PokerGameConfigSchema>;
 
 export type PokerRejectionReason =
     | "invalid-action"
@@ -93,40 +125,21 @@ export class PokerGame implements Game<
 }
 
 export type PokerDecision = GameExecutionResult<PokerEvent, PokerRejectionReason>;
-export type PokerTransition =
-    | { accepted: true; state: GameState }
-    | { accepted: false; reason: PokerRejectionReason };
 
 export function decidePokerCommand(
     state: GameState,
     command: PokerCommand,
     context: PokerCommandContext,
 ): PokerDecision {
-    const transition = transitionPokerState(state, command, context);
-    if (!transition.accepted) return transition;
-    return {
-        accepted: true,
-        events: [{ type: "command-executed", command, context }],
-    };
+    const next = nextPokerState(state, command, context);
+    if (typeof next === "string") return { accepted: false, reason: next };
+    return { accepted: true, events: [{ type: "command-executed", command, context }] };
 }
 
 export function evolvePokerState(state: GameState, event: PokerEvent): GameState {
-    const transition = transitionPokerState(state, event.command, event.context);
-    if (!transition.accepted) {
-        throw new Error(`Invalid poker history: ${transition.reason}`);
-    }
-    return transition.state;
-}
-
-function transitionPokerState(
-    state: GameState,
-    command: PokerCommand,
-    context: PokerCommandContext,
-): PokerTransition {
-    const next = nextPokerState(state, command, context);
-    return typeof next === "string"
-        ? { accepted: false, reason: next }
-        : { accepted: true, state: next };
+    const next = nextPokerState(state, event.command, event.context);
+    if (typeof next === "string") throw new Error(`Invalid poker history: ${next}`);
+    return next;
 }
 
 /** The state after the command, or why the command is rejected. */
@@ -222,7 +235,7 @@ function isValidPhaseAdvance(
     if (
         state.communityCards.length !== expectedCommunityCards ||
         command.cards.length !== communityCardsAfter(state.phase) ||
-        !hasUniqueValidCards([...state.communityCards, ...command.cards])
+        !hasUniqueCards([...state.communityCards, ...command.cards])
     ) {
         return false;
     }
@@ -255,11 +268,11 @@ function hasValidRevealedHands(state: GameState, hands: readonly RevealedHand[])
         playerIds.add(hand.playerId);
         cards.push(...hand.cards);
     }
-    return hasUniqueValidCards(cards);
+    return hasUniqueCards(cards);
 }
 
-function hasUniqueValidCards(cards: readonly Card[]): boolean {
-    return cards.every(isValidCard) && new Set(cards).size === cards.length;
+function hasUniqueCards(cards: readonly Card[]): boolean {
+    return new Set(cards).size === cards.length;
 }
 
 export function validatePokerGameConfigError(config: PokerGameConfig): string | null {
@@ -287,79 +300,4 @@ function validatePokerGameConfig(config: PokerGameConfig): void {
     if (validatePokerGameConfigError(config)) {
         throw new Error("Invalid poker game configuration");
     }
-}
-
-const IntegerSchema = v.pipe(v.number(), v.safeInteger());
-const CardSchema = v.custom<Card>((value) => typeof value === "string" && isValidCard(value));
-const WinnersByPotSchema = v.array(v.array(v.string()));
-
-const PlayerActionCommandSchema = v.object({
-    type: v.literal("player-action"),
-    playerId: v.string(),
-    round: IntegerSchema,
-    action: v.picklist(["fold", "check", "call", "raise", "allin"]),
-    amount: v.optional(IntegerSchema),
-});
-
-const PokerCommandSchema = v.variant("type", [
-    PlayerActionCommandSchema,
-    v.object({ type: v.literal("add-player"), playerId: v.string(), playerName: v.string() }),
-    v.object({ type: v.literal("remove-player"), playerId: v.string() }),
-    v.object({
-        type: v.literal("set-sitting-out"),
-        playerId: v.string(),
-        sittingOut: v.boolean(),
-    }),
-    v.object({ type: v.literal("start-hand") }),
-    v.object({
-        type: v.literal("advance-phase"),
-        cards: v.array(CardSchema),
-        winnersByPot: v.optional(WinnersByPotSchema),
-        revealedHands: v.optional(
-            v.array(
-                v.object({
-                    playerId: v.string(),
-                    cards: v.array(CardSchema),
-                    handName: v.string(),
-                }),
-            ),
-        ),
-    }),
-    v.object({ type: v.literal("record-outcome"), winnersByPot: WinnersByPotSchema }),
-]);
-
-const PokerEventSchema = v.object({
-    type: v.literal("command-executed"),
-    command: PokerCommandSchema,
-    context: v.object({ actorId: v.string(), trusted: v.optional(v.boolean()) }),
-});
-
-const PokerGameConfigSchema = v.object({
-    game: v.object({
-        mode: v.picklist(["physical", "digital"]),
-        startingChips: v.number(),
-        smallBlind: v.number(),
-        bigBlind: v.number(),
-        ante: v.number(),
-    }),
-    hostPlayerName: v.string(),
-    hostPeerId: v.string(),
-});
-
-/** Decodes a persisted history event; unknown or malformed events give undefined. */
-export function decodeEvent(value: unknown): PokerEvent | undefined {
-    const result = v.safeParse(PokerEventSchema, value);
-    return result.success ? result.output : undefined;
-}
-
-/** Decodes the command in a peer's action message, which the peer may have malformed. */
-export function decodeActionCommand(message: object): PokerCommand | undefined {
-    const result = v.safeParse(PlayerActionCommandSchema, { ...message, type: "player-action" });
-    return result.success ? result.output : undefined;
-}
-
-/** Decodes a persisted configuration, which may still violate `validatePokerGameConfigError`. */
-export function decodeGameConfig(value: unknown): PokerGameConfig | undefined {
-    const result = v.safeParse(PokerGameConfigSchema, value);
-    return result.success ? result.output : undefined;
 }

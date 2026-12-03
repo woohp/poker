@@ -1,6 +1,7 @@
 import type { GameCommand, GameCommandResult, GameEngine } from "./gameEngine";
+import * as v from "valibot";
 import {
-    decodeActionCommand,
+    PlayerActionCommandSchema,
     type PokerCommand,
     type PokerCommandContext,
     type PokerEvent,
@@ -18,17 +19,23 @@ export type PokerEngine = GameEngine<
 
 export type PokerEngineResult = GameCommandResult<GameState, PokerRejectionReason>;
 
+const ActionMessageSchema = v.object({
+    ...PlayerActionCommandSchema.entries,
+    type: v.literal("action"),
+    commandId: v.string(),
+    expectedRevision: v.number(),
+});
+
 /** Returns undefined when a peer sent a malformed action. */
 export function toEngineCommand(message: ActionMessage): GameCommand<PokerCommand> | undefined {
-    const payload = decodeActionCommand(message);
-    if (
-        !payload ||
-        typeof message.commandId !== "string" ||
-        !Number.isSafeInteger(message.expectedRevision)
-    ) {
-        return undefined;
-    }
-    return { id: message.commandId, expectedRevision: message.expectedRevision, payload };
+    const result = v.safeParse(ActionMessageSchema, message);
+    if (!result.success) return undefined;
+    const { commandId, expectedRevision, ...action } = result.output;
+    return {
+        id: commandId,
+        expectedRevision,
+        payload: { ...action, type: "player-action" },
+    };
 }
 
 export function toCommandResultMessage(result: PokerEngineResult): CommandResultMessage {

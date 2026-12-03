@@ -1,8 +1,9 @@
 import type { DealerState } from "./dealer";
 import type { GameHistoryEntry } from "./gameEngine";
+import * as v from "valibot";
 import {
-    decodeEvent,
-    decodeGameConfig,
+    PokerEventSchema,
+    PokerGameConfigSchema,
     validatePokerGameConfigError,
     type PokerEvent,
     type PokerGameConfig,
@@ -119,23 +120,21 @@ export function loadGuestSeats(): SavedGuestSeat[] {
     }
 }
 
+const HistorySchema = v.array(
+    v.object({
+        commandId: v.string(),
+        events: v.pipe(v.array(PokerEventSchema), v.minLength(1)),
+    }),
+);
+
 function isSavedGame(value: unknown): value is SavedGame {
     if (!isRecord(value) || value["version"] !== SAVED_GAME_VERSION) return false;
     if (typeof value["roomCode"] !== "string" || !value["roomCode"].trim()) return false;
-    if (!isValidPokerGameConfig(value["config"]) || !Array.isArray(value["history"])) return false;
-
-    return value["history"].every(
-        (entry) =>
-            isRecord(entry) &&
-            typeof entry["commandId"] === "string" &&
-            Array.isArray(entry["events"]) &&
-            entry["events"].every((event) => decodeEvent(event) !== undefined),
-    );
+    return isValidPokerGameConfig(value["config"]) && v.is(HistorySchema, value["history"]);
 }
 
 function isValidPokerGameConfig(value: unknown): value is PokerGameConfig {
-    const config = decodeGameConfig(value);
-    return config !== undefined && validatePokerGameConfigError(config) === null;
+    return v.is(PokerGameConfigSchema, value) && validatePokerGameConfigError(value) === null;
 }
 
 function isSavedGuestSeat(value: unknown): value is SavedGuestSeat {

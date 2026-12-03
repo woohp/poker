@@ -209,12 +209,13 @@ describe("valid actions", () => {
 });
 
 describe("betting actions", () => {
-    it("rejects out-of-turn actions, short raises, and unfunded raises", () => {
+    it("rejects out-of-turn actions, short, fractional, and unfunded raises", () => {
         let state = createState(2);
         state = startNewHand(state);
 
         expect(processAction(state, "host", "call", undefined)).toBeUndefined();
         expect(processAction(state, "p2", "raise", 15)).toBeUndefined();
+        expect(processAction(state, "p2", "raise", 20.5)).toBeUndefined();
         state = withPlayer(state, "p2", { chips: 10 });
         expect(processAction(state, "p2", "raise", 30)).toBeUndefined();
     });

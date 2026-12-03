@@ -110,6 +110,46 @@ describe("session and game persistence", () => {
         expect(() => loadGame()).toThrow("Unsupported saved game format");
     });
 
+    it("rejects saved games with malformed or empty history entries", () => {
+        const save = (history: unknown) =>
+            localStorage.setItem(
+                "poker_game_state",
+                JSON.stringify({
+                    version: SAVED_GAME_VERSION,
+                    roomCode: "ROOM123",
+                    config: {
+                        game: {
+                            mode: "physical",
+                            startingChips: 1000,
+                            smallBlind: 5,
+                            bigBlind: 10,
+                            ante: 0,
+                        },
+                        hostPlayerName: "Host",
+                        hostPeerId: "host",
+                    },
+                    history,
+                }),
+            );
+
+        save([{ commandId: "command-1", events: [] }]);
+        expect(() => loadGame()).toThrow("Unsupported saved game format");
+
+        save([
+            {
+                commandId: "command-1",
+                events: [
+                    {
+                        type: "command-executed",
+                        command: { type: "unknown" },
+                        context: { actorId: "host", trusted: true },
+                    },
+                ],
+            },
+        ]);
+        expect(() => loadGame()).toThrow("Unsupported saved game format");
+    });
+
     it("saves, loads, and clears guest seats by room code", () => {
         saveGuestSeat({ roomCode: "ROOM1", peerId: "peer-1", playerName: "Alice" });
         const afterSecond = saveGuestSeat({
