@@ -366,4 +366,33 @@ describe("PeerManager", () => {
 
         expect(onMessage).not.toHaveBeenCalled();
     });
+
+    it("broadcasts tableClosed over both stateMap and direct peer messages", async () => {
+        const hostManager = new PeerManager(
+            () => {},
+            () => {},
+        );
+        await hostManager.createHost("host-1", "room-close");
+        const hostProvider = lastProvider();
+        hostProvider.awareness.setRemotePeerIds(["guest-1"]);
+
+        const clientMessages: PeerMessage[] = [];
+        const guestManager = new PeerManager(
+            (message) => clientMessages.push(message),
+            () => {},
+        );
+        await guestManager.joinGame("room-close", "Alice", "guest-1");
+        const guestProvider = lastProvider();
+
+        hostManager.broadcastTableClosed();
+
+        expect(hostProvider.doc.getMap<string>("state").get("closed")).toBe("host-1");
+        expect(hostProvider.sentDirectMessages).toHaveLength(1);
+        expect(
+            JSON.parse(new TextDecoder().decode(hostProvider.sentDirectMessages[0].payload)),
+        ).toEqual({ type: "tableClosed" });
+
+        guestProvider.doc.getMap<string>("state").set("closed", "host-1");
+        expect(clientMessages).toContainEqual({ type: "tableClosed" });
+    });
 });

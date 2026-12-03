@@ -36,7 +36,7 @@ async function joinGame(
     await joinRoom(host, guest, roomCode, "Guest", 2);
 
     const close = () => Promise.all([hostContext.close(), guestContext.close()]);
-    return { host, guest, close };
+    return { host, guest, roomCode, close };
 }
 
 async function readGameState(page: Page): Promise<string> {
@@ -363,6 +363,82 @@ test("all-in runout advances to showdown in digital mode", async ({ browser }) =
 
         await expect(host.getByText("showdown", { exact: true })).toBeVisible({ timeout: 10_000 });
         await expect(guest.getByText("showdown", { exact: true })).toBeVisible({ timeout: 10_000 });
+    } finally {
+        await close();
+    }
+});
+
+test("host can resume a closed tab and guests see a clean notice when host ends the game", async ({
+    browser,
+}) => {
+    const { host, guest, roomCode, close } = await joinGame(browser, { digital: true });
+
+    try {
+        await host.getByText("Start Game", { exact: true }).click();
+        await expect(guest.locator('button[data-action="call"]')).toBeVisible();
+        const guestHand = guest.getByText("Your hand", { exact: true }).locator("..");
+        await expect(guestHand).toBeVisible({ timeout: 5_000 });
+
+        // Simulate host closing their tab and opening a fresh tab (sessionStorage wiped, localStorage kept).
+        const hostContext = host.context();
+        await host.close();
+        await expect(guest.getByText("Reconnecting to host…")).toBeVisible({ timeout: 10_000 });
+
+        const resumedHost = await hostContext.newPage();
+        await resumedHost.goto("./");
+        await expect(resumedHost.locator("button[data-resume-host]")).toBeVisible();
+        await resumedHost.locator("button[data-resume-host]").click();
+        await resumedHost.waitForURL(new RegExp(`#/room/${roomCode}$`));
+
+        // Guest reconnects and can continue the exact hand.
+        await expect(guest.locator('button[data-action="call"]')).toBeVisible({ timeout: 10_000 });
+        await guest.locator('button[data-action="call"]').click();
+        await expect(resumedHost.locator('button[data-action="check"]')).toBeVisible({
+            timeout: 10_000,
+        });
+
+        // Host explicitly ends the game: guest sees final-standings notice instead of reconnecting.
+        await resumedHost.getByText("Leave Game", { exact: true }).click();
+        await expect(
+            guest.getByText("The host ended the game. Final chip counts are shown below."),
+        ).toBeVisible({ timeout: 10_000 });
+        await expect(guest.getByText("Back to Home", { exact: true })).toBeVisible();
+        await expect(guest.locator("button[data-action]")).toHaveCount(0);
+    } finally {
+        await close();
+    }
+});
+
+test("a guest who closes their tab mid-hand can rejoin their seat with hole cards", async ({
+    browser,
+}) => {
+    const { host, guest, roomCode, close } = await joinGame(browser, { digital: true });
+
+    try {
+        await host.getByText("Start Game", { exact: true }).click();
+        await expect(guest.locator('button[data-action="call"]')).toBeVisible();
+        const guestHand = guest.getByText("Your hand", { exact: true }).locator("..");
+        await expect(guestHand).toBeVisible({ timeout: 5_000 });
+        const originalHandText = await guestHand.textContent();
+
+        // Simulate guest closing their tab and reopening the room link in a new tab.
+        const guestContext = guest.context();
+        await guest.close();
+
+        const returnedGuest = await guestContext.newPage();
+        await returnedGuest.goto(`./#/room/${roomCode}`);
+        await expect(returnedGuest.locator("button[data-rejoin-seat]")).toContainText(
+            "Rejoin as Guest",
+        );
+        await returnedGuest.locator("button[data-rejoin-seat]").click();
+        await returnedGuest.waitForURL(new RegExp(`#/room/${roomCode}$`));
+
+        await expect(returnedGuest.locator('button[data-action="call"]')).toBeVisible({
+            timeout: 10_000,
+        });
+        const restoredHand = returnedGuest.getByText("Your hand", { exact: true }).locator("..");
+        await expect(restoredHand).toBeVisible({ timeout: 10_000 });
+        expect(await restoredHand.textContent()).toBe(originalHandText);
     } finally {
         await close();
     }

@@ -16,6 +16,11 @@ export function resetStablePeerId(): string {
     sessionStorage.setItem(PEER_ID_STORAGE_KEY, peerId);
     return peerId;
 }
+export function setStablePeerId(peerId: string): void {
+    if (peerId.length === PEER_ID_LENGTH) {
+        sessionStorage.setItem(PEER_ID_STORAGE_KEY, peerId);
+    }
+}
 
 export function randomId(length: number): string {
     const bytes = crypto.getRandomValues(new Uint8Array(length));

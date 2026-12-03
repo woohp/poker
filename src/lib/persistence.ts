@@ -4,13 +4,22 @@ import type { PokerEvent, PokerGameConfig } from "./pokerGame";
 
 const GAME_STORAGE_KEY = "poker_game_state";
 const SESSION_STORAGE_KEY = "poker_session";
-export const SAVED_GAME_VERSION = 3;
+const GUEST_SEATS_STORAGE_KEY = "poker_guest_seats";
+const MAX_SAVED_GUEST_SEATS = 10;
+export const SAVED_GAME_VERSION = 4;
 
 export interface SavedGame {
     version: typeof SAVED_GAME_VERSION;
+    roomCode: string;
     config: PokerGameConfig;
     history: readonly GameHistoryEntry<PokerEvent>[];
     dealer?: DealerState;
+}
+
+export interface SavedGuestSeat {
+    roomCode: string;
+    peerId: string;
+    playerName: string;
 }
 
 export interface SessionData {
@@ -62,8 +71,52 @@ export function clearGame(): void {
     localStorage.removeItem(GAME_STORAGE_KEY);
 }
 
+export function saveGuestSeat(seat: SavedGuestSeat): void {
+    try {
+        const seats = loadGuestSeats().filter((entry) => entry.roomCode !== seat.roomCode);
+        seats.unshift(seat);
+        localStorage.setItem(
+            GUEST_SEATS_STORAGE_KEY,
+            JSON.stringify(seats.slice(0, MAX_SAVED_GUEST_SEATS)),
+        );
+    } catch (error) {
+        console.error("Failed to save guest seat:", error);
+    }
+}
+
+export function loadGuestSeat(roomCode: string): SavedGuestSeat | null {
+    return loadGuestSeats().find((entry) => entry.roomCode === roomCode) ?? null;
+}
+
+export function clearGuestSeat(roomCode: string): void {
+    try {
+        const seats = loadGuestSeats().filter((entry) => entry.roomCode !== roomCode);
+        if (seats.length === 0) {
+            localStorage.removeItem(GUEST_SEATS_STORAGE_KEY);
+        } else {
+            localStorage.setItem(GUEST_SEATS_STORAGE_KEY, JSON.stringify(seats));
+        }
+    } catch (error) {
+        console.error("Failed to clear guest seat:", error);
+    }
+}
+
+function loadGuestSeats(): SavedGuestSeat[] {
+    try {
+        const raw = localStorage.getItem(GUEST_SEATS_STORAGE_KEY);
+        if (!raw) return [];
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(isSavedGuestSeat);
+    } catch (error) {
+        console.error("Failed to load guest seats:", error);
+        return [];
+    }
+}
+
 function isSavedGame(value: unknown): value is SavedGame {
     if (!isRecord(value) || value["version"] !== SAVED_GAME_VERSION) return false;
+    if (typeof value["roomCode"] !== "string" || !value["roomCode"].trim()) return false;
     if (!isRecord(value["config"]) || !Array.isArray(value["history"])) return false;
 
     return value["history"].every(
@@ -71,6 +124,18 @@ function isSavedGame(value: unknown): value is SavedGame {
             isRecord(entry) &&
             typeof entry["commandId"] === "string" &&
             Array.isArray(entry["events"]),
+    );
+}
+
+function isSavedGuestSeat(value: unknown): value is SavedGuestSeat {
+    return (
+        isRecord(value) &&
+        typeof value["roomCode"] === "string" &&
+        value["roomCode"].trim().length > 0 &&
+        typeof value["peerId"] === "string" &&
+        value["peerId"].length > 0 &&
+        typeof value["playerName"] === "string" &&
+        value["playerName"].trim().length > 0
     );
 }
 

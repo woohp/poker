@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import {
     clearGame,
+    clearGuestSeat,
     clearSession,
     loadGame,
+    loadGuestSeat,
     loadSession,
     SAVED_GAME_VERSION,
     saveGame,
+    saveGuestSeat,
     saveSession,
     type SavedGame,
 } from "./persistence";
@@ -34,6 +37,7 @@ describe("session and game persistence", () => {
     it("saves and clears game history", () => {
         const savedGame: SavedGame = {
             version: SAVED_GAME_VERSION,
+            roomCode: "ROOM123",
             config: {
                 game: {
                     mode: "physical",
@@ -69,5 +73,31 @@ describe("session and game persistence", () => {
         localStorage.setItem("poker_game_state", JSON.stringify({ history: [] }));
 
         expect(() => loadGame()).toThrow("Unsupported saved game format");
+    });
+
+    it("saves, loads, and clears guest seats by room code", () => {
+        saveGuestSeat({ roomCode: "ROOM1", peerId: "peer-1", playerName: "Alice" });
+        saveGuestSeat({ roomCode: "ROOM2", peerId: "peer-2", playerName: "Bob" });
+
+        expect(loadGuestSeat("ROOM1")).toEqual({
+            roomCode: "ROOM1",
+            peerId: "peer-1",
+            playerName: "Alice",
+        });
+        expect(loadGuestSeat("ROOM2")).toEqual({
+            roomCode: "ROOM2",
+            peerId: "peer-2",
+            playerName: "Bob",
+        });
+        expect(loadGuestSeat("MISSING")).toBeNull();
+
+        clearGuestSeat("ROOM1");
+        expect(loadGuestSeat("ROOM1")).toBeNull();
+        expect(loadGuestSeat("ROOM2")?.playerName).toBe("Bob");
+    });
+
+    it("ignores malformed saved guest seats", () => {
+        localStorage.setItem("poker_guest_seats", JSON.stringify([{ roomCode: "ROOM1" }]));
+        expect(loadGuestSeat("ROOM1")).toBeNull();
     });
 });

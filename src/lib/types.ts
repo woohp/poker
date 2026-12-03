@@ -125,6 +125,10 @@ export interface JoinResponseMessage {
     message?: string;
 }
 
+export interface TableClosedMessage {
+    type: "tableClosed";
+}
+
 export type PeerMessage =
     | ActionMessage
     | CommandResultMessage
@@ -132,4 +136,5 @@ export type PeerMessage =
     | HoleCardsMessage
     | StateUpdateMessage
     | JoinRequestMessage
-    | JoinResponseMessage;
+    | JoinResponseMessage
+    | TableClosedMessage;

@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it } from "vite-plus/test";
-import { getStablePeerId, loadStablePeerId, resetStablePeerId } from "./peerIdentity";
+import {
+    getStablePeerId,
+    loadStablePeerId,
+    resetStablePeerId,
+    setStablePeerId,
+} from "./peerIdentity";
 import { installMemoryStorage } from "./testStorage";
 
 describe("peer identity", () => {
@@ -27,5 +32,14 @@ describe("peer identity", () => {
 
         expect(nextPeerId).not.toBe(firstPeerId);
         expect(loadStablePeerId()).toBe(nextPeerId);
+    });
+
+    it("can restore a specific valid peer id", () => {
+        const peerId = "AbCdEfGh23456789JKLM";
+        setStablePeerId(peerId);
+        expect(loadStablePeerId()).toBe(peerId);
+
+        setStablePeerId("too-short");
+        expect(loadStablePeerId()).toBe(peerId);
     });
 });

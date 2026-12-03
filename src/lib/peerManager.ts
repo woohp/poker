@@ -96,21 +96,27 @@ export class PeerManager {
         });
 
         this.stateMap.observe((event) => {
-            if (this.isHost || !event.keysChanged.has("game")) {
-                return;
+            if (this.isHost) return;
+
+            if (event.keysChanged.has("game")) {
+                const rawState = this.stateMap?.get("game");
+                if (rawState) {
+                    try {
+                        const snapshot: unknown = JSON.parse(rawState);
+                        if (isGameSnapshot(snapshot)) {
+                            this.onMessage({ type: "state", snapshot }, "host");
+                        }
+                    } catch (error) {
+                        console.error("Failed to parse shared game state:", error);
+                    }
+                }
             }
 
-            const rawState = this.stateMap?.get("game");
-            if (!rawState) {
-                return;
-            }
-
-            try {
-                const snapshot: unknown = JSON.parse(rawState);
-                if (!isGameSnapshot(snapshot)) return;
-                this.onMessage({ type: "state", snapshot }, "host");
-            } catch (error) {
-                console.error("Failed to parse shared game state:", error);
+            if (event.keysChanged.has("closed")) {
+                const closedBy = this.stateMap?.get("closed");
+                if (typeof closedBy === "string" && closedBy !== this.localPeerId) {
+                    this.onMessage({ type: "tableClosed" }, closedBy);
+                }
             }
         });
 
@@ -275,6 +281,12 @@ export class PeerManager {
         this.stateMap?.set("game", JSON.stringify(snapshot));
         for (const peerId of this.getAwarenessPeerIds()) {
             this.sendPrivateToPeer(peerId, { type: "state", snapshot });
+        }
+    }
+    broadcastTableClosed(): void {
+        this.stateMap?.set("closed", this.localPeerId);
+        for (const peerId of this.getAwarenessPeerIds()) {
+            this.sendPrivateToPeer(peerId, { type: "tableClosed" });
         }
     }
 
