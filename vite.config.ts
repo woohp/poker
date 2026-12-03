@@ -7,11 +7,23 @@ export default defineConfig({
         dedupe: ["yjs"],
     },
     fmt: {
-        ignorePatterns: ["docs/**", "dist/**", "node_modules/**"],
+        ignorePatterns: [
+            "docs/**",
+            "dist/**",
+            "node_modules/**",
+            "src/**/*.res.js",
+            "src/**/*.gen.ts",
+        ],
         tabWidth: 4,
     },
     lint: {
-        ignorePatterns: ["docs/**", "dist/**", "node_modules/**"],
+        ignorePatterns: [
+            "docs/**",
+            "dist/**",
+            "node_modules/**",
+            "src/**/*.res.js",
+            "src/**/*.gen.ts",
+        ],
         jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
         options: {
             typeAware: true,

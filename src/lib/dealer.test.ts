@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
-import { dealHand, drawCommunityCards, resolveShowdown, restoreDealer } from "./dealer";
-import { addPlayer, createInitialGameState, startNewHand } from "./gameLogic";
+import { dealHand, drawCommunityCards, resolveShowdown, restoreDealer } from "./Dealer.gen";
+import { addPlayer, createInitialGameState, startNewHand } from "./GameLogic.gen";
 import type { Card, GameState } from "./types";
 
 function createHand(playerCount = 3): GameState {
-    const state = createInitialGameState(
+    let state = createInitialGameState(
         { mode: "digital", startingChips: 1000, smallBlind: 5, bigBlind: 10, ante: 0 },
         "Host",
         "host",
     );
-    for (let seat = 2; seat <= playerCount; seat++) addPlayer(state, `Player ${seat}`, `p${seat}`);
-    startNewHand(state);
-    return state;
+    for (let seat = 2; seat <= playerCount; seat++) {
+        state = addPlayer(state, `Player ${seat}`, `p${seat}`)!;
+    }
+    return startNewHand(state);
 }
 
 function cards(value: string): Card[] {
@@ -43,9 +44,12 @@ describe("digital dealer", () => {
     });
 
     it("awards each pot to the best eligible hand and splits ties", () => {
-        const state = createHand();
-        state.communityCards = cards("2c 7d 9h Js Qd");
-        for (const player of state.players) player.handContribution = 100;
+        const hand = createHand();
+        const state: GameState = {
+            ...hand,
+            communityCards: cards("2c 7d 9h Js Qd"),
+            players: hand.players.map((player) => ({ ...player, handContribution: 100 })),
+        };
         const dealer = {
             round: state.round,
             deck: [],
@@ -66,11 +70,16 @@ describe("digital dealer", () => {
     });
 
     it("awards main and side pots independently to their best eligible hands", () => {
-        const state = createHand(3);
-        state.communityCards = cards("2c 7d 9h Js Qd");
-        state.players[0]!.handContribution = 20;
-        state.players[1]!.handContribution = 100;
-        state.players[2]!.handContribution = 100;
+        const hand = createHand(3);
+        const contributions = [20, 100, 100];
+        const state: GameState = {
+            ...hand,
+            communityCards: cards("2c 7d 9h Js Qd"),
+            players: hand.players.map((player, index) => ({
+                ...player,
+                handContribution: contributions[index]!,
+            })),
+        };
         const dealer = {
             round: state.round,
             deck: [],
@@ -91,11 +100,10 @@ describe("digital dealer", () => {
     });
 
     it("restores dealer state mid-hand when community cards are already on board", () => {
-        const state = createHand(2);
-        const initial = dealHand(state);
+        const hand = createHand(2);
+        const initial = dealHand(hand);
         const flop = drawCommunityCards(initial, "preflop");
-        state.phase = "flop";
-        state.communityCards = flop.cards;
+        const state: GameState = { ...hand, phase: "flop", communityCards: flop.cards };
         const midHandDealer = { ...initial, deck: flop.deck };
 
         expect(restoreDealer(midHandDealer, state)).toBe(midHandDealer);
@@ -118,9 +126,9 @@ describe("digital dealer", () => {
     });
 
     it("has no dealer state for physical games", () => {
-        const state = createHand();
-        state.config.mode = "physical";
+        const hand = createHand();
+        const state: GameState = { ...hand, config: { ...hand.config, mode: "physical" } };
 
-        expect(restoreDealer(undefined, state)).toBeNull();
+        expect(restoreDealer(undefined, state)).toBeUndefined();
     });
 });

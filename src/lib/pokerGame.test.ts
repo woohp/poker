@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
-    PokerGame,
+    createPokerGame,
     decidePokerCommand,
+    decodeActionCommand,
+    decodeEvent,
     type PokerCommand,
     type PokerCommandContext,
     type PokerEvent,
+    type PokerGame,
     type PokerGameConfig,
-} from "./pokerGame";
+} from "./PokerGame.gen";
 
 const config: PokerGameConfig = {
     game: {
@@ -33,7 +36,7 @@ function execute(
 }
 
 function createStartedGame(): PokerGame {
-    const game = new PokerGame(config);
+    const game = createPokerGame(config);
     execute(
         game,
         { type: "add-player", playerId: "guest", playerName: "Guest" },
@@ -55,28 +58,26 @@ function createFoldCommand(game: PokerGame): Extract<PokerCommand, { type: "play
 
 describe("PokerGame", () => {
     it("rejects invalid configuration", () => {
-        expect(
-            () =>
-                new PokerGame({
-                    ...config,
-                    game: { ...config.game, smallBlind: 10, bigBlind: 10 },
-                }),
+        expect(() =>
+            createPokerGame({
+                ...config,
+                game: { ...config.game, smallBlind: 10, bigBlind: 10 },
+            }),
         ).toThrow("Invalid poker game configuration");
     });
 
     it("allows blinds and antes to put starting stacks all-in", () => {
-        expect(
-            () =>
-                new PokerGame({
-                    ...config,
-                    game: {
-                        ...config.game,
-                        startingChips: 10,
-                        smallBlind: 5,
-                        bigBlind: 10,
-                        ante: 10,
-                    },
-                }),
+        expect(() =>
+            createPokerGame({
+                ...config,
+                game: {
+                    ...config.game,
+                    startingChips: 10,
+                    smallBlind: 5,
+                    bigBlind: 10,
+                    ante: 10,
+                },
+            }),
         ).not.toThrow();
     });
 
@@ -99,16 +100,12 @@ describe("PokerGame", () => {
         ).toBe(true);
     });
 
-    it("trims hostPlayerName and rejects non-string guest player names", () => {
-        const game = new PokerGame({ ...config, hostPlayerName: "  Host  " });
+    it("trims hostPlayerName and rejects blank guest player names", () => {
+        const game = createPokerGame({ ...config, hostPlayerName: "  Host  " });
         expect(game.snapshot().players[0]?.name).toBe("Host");
         expect(
             game.decide(
-                {
-                    type: "add-player",
-                    playerId: "guest",
-                    playerName: 123 as unknown as string,
-                },
+                { type: "add-player", playerId: "guest", playerName: "   " },
                 { actorId: "host", trusted: true },
             ),
         ).toEqual({ accepted: false, reason: "invalid-action" });
@@ -131,7 +128,7 @@ describe("PokerGame", () => {
     });
 
     it("lets a trusted host toggle sitting out only between hands", () => {
-        const game = new PokerGame(config);
+        const game = createPokerGame(config);
         execute(
             game,
             { type: "add-player", playerId: "guest", playerName: "Guest" },
@@ -176,7 +173,7 @@ describe("PokerGame", () => {
     });
 
     it("reconstructs its state by applying events", () => {
-        const original = new PokerGame(config);
+        const original = createPokerGame(config);
         const events = [
             ...execute(
                 original,
@@ -188,28 +185,14 @@ describe("PokerGame", () => {
         const command = createFoldCommand(original);
         events.push(...execute(original, command, { actorId: command.playerId }));
 
-        const restored = new PokerGame(config);
+        const restored = createPokerGame(config);
         restored.apply(events);
 
         expect(restored.snapshot()).toEqual(original.snapshot());
     });
 
-    it("rejects unknown command and event discriminants", () => {
-        const game = new PokerGame(config);
-        const unknownCommand = { type: "unknown" } as unknown as PokerCommand;
-        const unknownEvent = { type: "unknown" } as unknown as PokerEvent;
-
-        expect(game.decide(unknownCommand, { actorId: "host", trusted: true })).toEqual({
-            accepted: false,
-            reason: "invalid-action",
-        });
-        expect(() => game.apply([unknownEvent])).toThrow(
-            "Invalid poker history: unknown event type",
-        );
-    });
-
     it("applies an event batch atomically", () => {
-        const game = new PokerGame(config);
+        const game = createPokerGame(config);
         const before = game.snapshot();
         const events: PokerEvent[] = [
             {
@@ -255,5 +238,63 @@ describe("PokerGame", () => {
                 { actorId: "host", trusted: true },
             ),
         ).toEqual({ accepted: false, reason: "invalid-action" });
+    });
+});
+
+describe("decoding untrusted input", () => {
+    it("round-trips persisted events", () => {
+        const game = createPokerGame(config);
+        const events = [
+            ...execute(
+                game,
+                { type: "add-player", playerId: "guest", playerName: "Guest" },
+                { actorId: "host", trusted: true },
+            ),
+            ...execute(game, { type: "start-hand" }, { actorId: "host", trusted: true }),
+            ...execute(game, createFoldCommand(game), { actorId: "guest" }),
+        ];
+
+        const persisted: unknown[] = JSON.parse(JSON.stringify(events));
+        expect(persisted.map(decodeEvent)).toEqual(events);
+    });
+
+    it("rejects unknown discriminants and malformed fields", () => {
+        const context = { actorId: "host", trusted: true };
+        const command = (fields: object) => ({
+            type: "command-executed",
+            command: fields,
+            context,
+        });
+
+        expect(decodeEvent({ type: "unknown" })).toBeUndefined();
+        expect(decodeEvent(command({ type: "unknown" }))).toBeUndefined();
+        expect(
+            decodeEvent(command({ type: "add-player", playerId: "guest", playerName: 123 })),
+        ).toBeUndefined();
+        expect(
+            decodeEvent(command({ type: "advance-phase", cards: ["Ah", "1x"] })),
+        ).toBeUndefined();
+        expect(
+            decodeEvent({
+                ...command({ type: "start-hand" }),
+                context: { actorId: "host", trusted: 1 },
+            }),
+        ).toBeUndefined();
+    });
+
+    it("decodes a peer action only when its fields are well formed", () => {
+        const action = { type: "action", playerId: "guest", round: 1, action: "raise", amount: 30 };
+
+        expect(decodeActionCommand(action)).toEqual({ ...action, type: "player-action" });
+        expect(decodeActionCommand({ ...action, amount: undefined })).toEqual({
+            type: "player-action",
+            playerId: "guest",
+            round: 1,
+            action: "raise",
+        });
+        expect(decodeActionCommand({ ...action, amount: 30.5 })).toBeUndefined();
+        expect(decodeActionCommand({ ...action, amount: "30" })).toBeUndefined();
+        expect(decodeActionCommand({ ...action, action: "bet" })).toBeUndefined();
+        expect(decodeActionCommand({ ...action, round: "1" })).toBeUndefined();
     });
 });

@@ -2,3 +2,8 @@
 playwright-report/
 test-results/
 e2e/cross-network/results/
+
+# ReScript output
+/lib/
+*.res.js
+src/**/*.gen.ts

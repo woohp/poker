@@ -6,7 +6,7 @@ import {
     type Page,
     type TestInfo,
 } from "@playwright/test";
-import { isBettingRoundComplete } from "../src/lib/gameLogic";
+import { isBettingRoundComplete } from "../src/lib/GameLogic.gen";
 import type { GameState } from "../src/lib/types";
 import { createRoom, joinRoom } from "./helpers";
 
@@ -292,7 +292,7 @@ function assertStateInvariants(state: GameState): void {
 
     const currentPlayer = state.players.find((player) => player.id === state.currentPlayerId);
     if (state.phase === "waiting" || state.phase === "showdown" || isBettingRoundComplete(state)) {
-        expect(state.currentPlayerId).toBeNull();
+        expect(state.currentPlayerId).toBeUndefined();
     } else {
         expect(currentPlayer?.isActive).toBe(true);
         expect(currentPlayer?.hasFolded).toBe(false);

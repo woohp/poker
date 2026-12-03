@@ -14,15 +14,11 @@
         "skipLibCheck": true,
         "esModuleInterop": true,
         "forceConsistentCasingInFileNames": true,
-        /**
-         * Typecheck JS in `.svelte` and `.js` files by default.
-         * Disable checkJs if you'd like to use dynamic types in JS.
-         * Note that setting allowJs false does not prevent the use
-         * of JS in `.svelte` files.
-         */
+        // The only JavaScript in src is ReScript output, which genType files import.
         "allowJs": true,
-        "checkJs": true,
-        "moduleDetection": "force"
+        "checkJs": false,
+        "moduleDetection": "force",
+        "allowImportingTsExtensions": true
     },
     "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"]
 }

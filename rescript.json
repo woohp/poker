@@ -1,0 +1,12 @@
+{
+    "name": "poker",
+    "sources": [{ "dir": "src/lib", "subdirs": false }],
+    "package-specs": { "module": "esmodule", "in-source": true },
+    "suffix": ".res.js",
+    "warnings": { "error": "+a" },
+    "gentypeconfig": {
+        "module": "esmodule",
+        "moduleResolution": "bundler",
+        "generatedFileExtension": ".gen.ts"
+    }
+}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { compareHands, createShuffledDeck, evaluateHand, formatCard } from "./poker";
+import { createShuffledDeck, format as formatCard } from "./Card.gen";
+import { compareHands, evaluateHand } from "./Poker.gen";
 import type { Card } from "./types";
 
 function cards(value: string): Card[] {

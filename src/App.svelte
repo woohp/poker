@@ -9,14 +9,14 @@ import {
     restoreDealer,
     type DealerState,
     type Showdown,
-} from "./lib/dealer";
+} from "./lib/Dealer.gen";
 import { GameEngine } from "./lib/gameEngine";
 import {
     calculatePotAllocations,
     getValidActions,
     isBettingRoundComplete,
     MAX_PLAYERS,
-} from "./lib/gameLogic";
+} from "./lib/GameLogic.gen";
 import {
     getStablePeerId,
     loadStablePeerId,
@@ -25,11 +25,11 @@ import {
 } from "./lib/peerIdentity";
 import { PeerManager } from "./lib/peerManager";
 import {
-    PokerGame,
+    createPokerGame,
     validatePokerGameConfigError,
     type PokerCommand,
     type PokerGameConfig,
-} from "./lib/pokerGame";
+} from "./lib/PokerGame.gen";
 import {
     toCommandResultMessage,
     toEngineCommand,
@@ -57,7 +57,7 @@ import {
     seatLockName,
     type ReleaseTabLock,
 } from "./lib/tabLock";
-import { formatCard } from "./lib/poker";
+import { format as formatCard } from "./lib/Card.gen";
 import { navigate, parseRoute, type Route } from "./lib/router";
 import type {
     ActionMessage,
@@ -109,7 +109,7 @@ let showdownSelections: Record<number, string[]> = $state({});
 let autoCheckRequested = $state(false);
 let localHoleCards: Card[] = $state([]);
 let localHoleRound = $state(0);
-let dealer: DealerState | null = null;
+let dealer: DealerState | undefined;
 let persistenceFailed = false;
 let rejoinPending = false;
 let leaving = false;
@@ -306,7 +306,7 @@ function resetRoomState() {
     gameEngine = null;
     pokerGameConfig = null;
     gameSnapshot = null;
-    dealer = null;
+    dealer = undefined;
     localHoleCards = [];
     localHoleRound = 0;
     pendingCommand = null;
@@ -509,7 +509,7 @@ async function restoreSession(
 function restoreSavedHostGame(savedGame: SavedGame | null): boolean {
     try {
         if (!savedGame) throw new Error("Missing host game history");
-        const restoredEngine = new GameEngine(new PokerGame(savedGame.config), {
+        const restoredEngine = new GameEngine(createPokerGame(savedGame.config), {
             history: savedGame.history,
         });
         const snapshot = restoredEngine.snapshot();
@@ -591,6 +591,16 @@ function handleHostMessage(message: PeerMessage, fromPeerId: string) {
                 return;
             }
 
+            if (typeof message.playerName !== "string") {
+                peerManager?.sendToPeer(fromPeerId, {
+                    type: "joinResponse",
+                    requestId: message.requestId,
+                    accepted: false,
+                    message: "Invalid join request",
+                });
+                return;
+            }
+
             // Use requestId as commandId so replayed joins after a host refresh are deduplicated.
             // A join rejected when the room was full isn't in history, so that rare case isn't cached.
             const result = dispatchTrustedCommand(
@@ -630,9 +640,20 @@ function handleHostMessage(message: PeerMessage, fromPeerId: string) {
         }
         case "action": {
             if (!gameEngine || persistenceFailed) break;
-            const processed = gameEngine.dispatch(toEngineCommand(message), {
-                actorId: fromPeerId,
-            });
+            const command = toEngineCommand(message);
+            if (!command) {
+                const snapshot = gameEngine.snapshot();
+                peerManager?.sendToPeer(fromPeerId, {
+                    type: "commandResult",
+                    commandId: message.commandId,
+                    accepted: false,
+                    revision: snapshot.revision,
+                    reason: "invalid-action",
+                    snapshot,
+                });
+                break;
+            }
+            const processed = gameEngine.dispatch(command, { actorId: fromPeerId });
             if (processed.accepted && !processed.duplicate && !commitProcessedCommand()) {
                 break;
             }
@@ -874,7 +895,7 @@ async function createGame() {
         localPlayerId = peerId;
 
         pokerGameConfig = candidateConfig;
-        gameEngine = new GameEngine(new PokerGame(pokerGameConfig));
+        gameEngine = new GameEngine(createPokerGame(pokerGameConfig));
         if (!publishCurrentState()) throw new Error("Failed to save the new game");
         saveSession({ isHost: true, roomCode, playerName });
         isLoading = false;
@@ -1010,7 +1031,7 @@ function startHand() {
 
     errorMessage = "";
     const state = result.snapshot.state;
-    dealer = state.config.mode === "digital" ? dealHand(state) : null;
+    dealer = state.config.mode === "digital" ? dealHand(state) : undefined;
     localHoleCards = [];
     localHoleRound = 0;
 
