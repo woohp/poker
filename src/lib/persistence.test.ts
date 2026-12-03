@@ -75,6 +75,20 @@ describe("session and game persistence", () => {
         expect(() => loadGame()).toThrow("Unsupported saved game format");
     });
 
+    it("rejects saved games with a malformed config", () => {
+        localStorage.setItem(
+            "poker_game_state",
+            JSON.stringify({
+                version: SAVED_GAME_VERSION,
+                roomCode: "ROOM123",
+                config: {},
+                history: [],
+            }),
+        );
+
+        expect(() => loadGame()).toThrow("Unsupported saved game format");
+    });
+
     it("saves, loads, and clears guest seats by room code", () => {
         saveGuestSeat({ roomCode: "ROOM1", peerId: "peer-1", playerName: "Alice" });
         const afterSecond = saveGuestSeat({
@@ -92,6 +106,12 @@ describe("session and game persistence", () => {
         const afterClear = clearGuestSeat("ROOM1");
         expect(afterClear).toEqual([{ roomCode: "ROOM2", peerId: "peer-2", playerName: "Bob" }]);
         expect(loadGuestSeats()).toEqual(afterClear);
+
+        // Clearing with a non-matching peerId preserves the current saved seat for that room.
+        expect(clearGuestSeat("ROOM2", "other-peer")).toEqual([
+            { roomCode: "ROOM2", peerId: "peer-2", playerName: "Bob" },
+        ]);
+        expect(clearGuestSeat("ROOM2", "peer-2")).toEqual([]);
     });
 
     it("ignores malformed saved guest seats", () => {

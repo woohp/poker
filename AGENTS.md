@@ -33,7 +33,7 @@ To add another game, implement a new `Game` and protocol adapter rather than add
 - Digital dealer state is saved in the same aggregate as history so a reload or tab-close resume cannot advance one without the other.
 - Persist an accepted revision before publishing it, including to the host's own UI. If persistence fails, freeze host command processing instead of exposing an unsaved revision.
 - Clients do not persist game state. On refresh they rejoin automatically using `sessionStorage`; they also persist lightweight recent seat identities (`roomCode`, `peerId`, `playerName`) in `localStorage` so a closed tab can reclaim its seat via the Join screen.
-- Active host rooms and guest seats hold per-tab Web Locks (`poker-host:<room>`, `poker-seat:<room>:<peerId>`) so a second tab cannot spawn a duplicate host or hijack an active seat while the owning tab is still open.
+- Active host rooms and guest seats hold per-tab Web Locks (`poker-host`, `poker-seat:<room>:<peerId>`) so a second tab cannot spawn a duplicate host, clobber the shared host save slot, or hijack an active seat while the owning tab is still open.
 - The host publishes snapshots both through the shared Yjs map and as direct peer messages; clients accept only newer revisions. Keep both paths: either can lag or drop during WebRTC churn. When the host explicitly leaves, it writes `state.closed` in the shared Yjs map and sends a direct `tableClosed` message so guests see a clean game-ended notice instead of reconnecting indefinitely.
 
 ## Testing

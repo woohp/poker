@@ -1,6 +1,6 @@
 import type { DealerState } from "./dealer";
 import type { GameHistoryEntry } from "./gameEngine";
-import type { PokerEvent, PokerGameConfig } from "./pokerGame";
+import { validatePokerGameConfigError, type PokerEvent, type PokerGameConfig } from "./pokerGame";
 
 const GAME_STORAGE_KEY = "poker_game_state";
 const SESSION_STORAGE_KEY = "poker_session";
@@ -84,8 +84,10 @@ export function saveGuestSeat(seat: SavedGuestSeat): SavedGuestSeat[] {
     return seats;
 }
 
-export function clearGuestSeat(roomCode: string): SavedGuestSeat[] {
-    const seats = loadGuestSeats().filter((entry) => entry.roomCode !== roomCode);
+export function clearGuestSeat(roomCode: string, peerId?: string): SavedGuestSeat[] {
+    const seats = loadGuestSeats().filter(
+        (entry) => entry.roomCode !== roomCode || (peerId !== undefined && entry.peerId !== peerId),
+    );
     try {
         if (seats.length === 0) {
             localStorage.removeItem(GUEST_SEATS_STORAGE_KEY);
@@ -114,7 +116,7 @@ export function loadGuestSeats(): SavedGuestSeat[] {
 function isSavedGame(value: unknown): value is SavedGame {
     if (!isRecord(value) || value["version"] !== SAVED_GAME_VERSION) return false;
     if (typeof value["roomCode"] !== "string" || !value["roomCode"].trim()) return false;
-    if (!isRecord(value["config"]) || !Array.isArray(value["history"])) return false;
+    if (!isValidPokerGameConfig(value["config"]) || !Array.isArray(value["history"])) return false;
 
     return value["history"].every(
         (entry) =>
@@ -122,6 +124,13 @@ function isSavedGame(value: unknown): value is SavedGame {
             typeof entry["commandId"] === "string" &&
             Array.isArray(entry["events"]),
     );
+}
+
+function isValidPokerGameConfig(value: unknown): value is PokerGameConfig {
+    if (!isRecord(value) || !isRecord(value["game"])) return false;
+    const mode = value["game"]["mode"];
+    if (mode !== "physical" && mode !== "digital") return false;
+    return validatePokerGameConfigError(value as unknown as PokerGameConfig) === null;
 }
 
 function isSavedGuestSeat(value: unknown): value is SavedGuestSeat {

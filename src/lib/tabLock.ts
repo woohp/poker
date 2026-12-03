@@ -1,8 +1,6 @@
 export type ReleaseTabLock = () => void;
 
-export function hostLockName(roomCode: string): string {
-    return `poker-host:${roomCode}`;
-}
+export const HOST_LOCK_NAME = "poker-host";
 
 export function seatLockName(roomCode: string, peerId: string): string {
     return `poker-seat:${roomCode}:${peerId}`;

@@ -52,7 +52,7 @@ import {
 } from "./lib/persistence";
 import {
     acquireTabLock,
-    hostLockName,
+    HOST_LOCK_NAME,
     isTabLockHeld,
     seatLockName,
     type ReleaseTabLock,
@@ -273,7 +273,7 @@ $effect(() => {
     }
     let cancelled = false;
     hostLockHeldElsewhere = true;
-    void isTabLockHeld(hostLockName(code)).then((held) => {
+    void isTabLockHeld(HOST_LOCK_NAME).then((held) => {
         if (!cancelled) hostLockHeldElsewhere = held;
     });
     return () => {
@@ -433,9 +433,35 @@ function resumeHostedGame() {
     );
 }
 
-function discardSavedHostGame() {
-    clearGame();
-    resumableHostGame = null;
+async function discardSavedHostGame() {
+    const targetRoomCode = resumableHostGame?.roomCode;
+    if (!targetRoomCode) return;
+
+    const releaseLock = await acquireTabLock(HOST_LOCK_NAME);
+    if (!releaseLock) {
+        lockRefreshCounter += 1;
+        errorMessage = "That game is currently active in another tab.";
+        return;
+    }
+
+    try {
+        let latestSaved: SavedGame | null = null;
+        try {
+            latestSaved = loadGame();
+        } catch {
+            clearGame();
+            resumableHostGame = null;
+            return;
+        }
+        if (latestSaved && latestSaved.roomCode === targetRoomCode) {
+            clearGame();
+            resumableHostGame = null;
+        } else {
+            resumableHostGame = latestSaved;
+        }
+    } finally {
+        releaseLock();
+    }
 }
 
 async function restoreSession(
@@ -446,9 +472,7 @@ async function restoreSession(
     savedGame: SavedGame | null,
 ) {
     disconnectPeerManager();
-    const lockName = savedIsHost
-        ? hostLockName(savedRoomCode)
-        : seatLockName(savedRoomCode, savedPeerId);
+    const lockName = savedIsHost ? HOST_LOCK_NAME : seatLockName(savedRoomCode, savedPeerId);
     const releaseLock = await acquireTabLock(lockName);
     if (!releaseLock) {
         isHost = false;
@@ -727,7 +751,7 @@ function handleClientMessage(message: PeerMessage, fromPeerId: string) {
             } else {
                 const targetCode = joinCode.trim() || roomCode;
                 if (wasRejoiningSeat && targetCode) {
-                    savedGuestSeats = clearGuestSeat(targetCode);
+                    savedGuestSeats = clearGuestSeat(targetCode, localPlayerId);
                 }
                 errorMessage = message.message || "Failed to join game";
                 isLoading = false;
@@ -831,14 +855,21 @@ async function createGame() {
     }
 
     disconnectPeerManager();
+    const releaseLock = await acquireTabLock(HOST_LOCK_NAME);
+    if (!releaseLock) {
+        lockRefreshCounter += 1;
+        errorMessage = "Another tab is already hosting a game.";
+        return;
+    }
+
     resetRoomState();
+    releaseActiveTabLock = releaseLock;
     isLoading = true;
     peerManager = new PeerManager(handlePeerMessage, handleConnectionChange);
     isHost = true;
 
     try {
         roomCode = await peerManager.createHost(peerId);
-        releaseActiveTabLock = await acquireTabLock(hostLockName(roomCode));
         isConnectedToGame = true;
         localPlayerId = peerId;
 
@@ -1137,6 +1168,7 @@ async function copyJoinCode() {
 async function leaveGame() {
     const wasHost = isHost;
     const previousRoomCode = roomCode;
+    const previousPeerId = localPlayerId;
     leaving = true;
     if (wasHost) {
         peerManager?.broadcastTableClosed();
@@ -1155,7 +1187,7 @@ async function leaveGame() {
         clearGame();
         resumableHostGame = null;
     } else if (previousRoomCode) {
-        savedGuestSeats = clearGuestSeat(previousRoomCode);
+        savedGuestSeats = clearGuestSeat(previousRoomCode, previousPeerId);
     }
     clearSession();
 }

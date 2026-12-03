@@ -379,23 +379,50 @@ test("host can resume a closed tab and guests see a clean notice when host ends 
         const guestHand = guest.getByText("Your hand", { exact: true }).locator("..");
         await expect(guestHand).toBeVisible({ timeout: 5_000 });
 
-        // While the original host tab is alive, a second tab in the same browser must not offer Resume.
+        // While the original host tab is alive, a second tab cannot offer Resume or duplicate the host session.
         const hostContext = host.context();
+        const hostSession = await host.evaluate(() => ({
+            peerId: sessionStorage.getItem("poker-peer-id"),
+            session: sessionStorage.getItem("poker_session"),
+        }));
         const secondHostTab = await hostContext.newPage();
         await secondHostTab.goto("./");
         await expect(secondHostTab.getByText("Create Game", { exact: true })).toBeVisible();
         await expect(secondHostTab.locator("button[data-resume-host]")).toHaveCount(0);
+
+        await secondHostTab.evaluate(({ peerId, session }) => {
+            if (peerId) sessionStorage.setItem("poker-peer-id", peerId);
+            if (session) sessionStorage.setItem("poker_session", session);
+        }, hostSession);
+        await secondHostTab.goto(`./#/room/${roomCode}`);
+        await secondHostTab.reload();
+        await expect(
+            secondHostTab.getByText("This game is already hosted in another tab."),
+        ).toBeVisible();
         await secondHostTab.close();
 
-        // Simulate host closing their tab and opening a fresh tab (sessionStorage wiped, localStorage kept).
+        // Simulate host closing their tab and two Home tabs seeing Resume; resuming in one blocks stale Discard in the other.
         await host.close();
         await expect(guest.getByText("Reconnecting to host…")).toBeVisible({ timeout: 10_000 });
 
         const resumedHost = await hostContext.newPage();
+        const staleHomeTab = await hostContext.newPage();
         await resumedHost.goto("./");
+        await staleHomeTab.goto("./");
         await expect(resumedHost.locator("button[data-resume-host]")).toBeVisible();
+        await expect(staleHomeTab.locator("button[data-discard-host]")).toBeVisible();
+
         await resumedHost.locator("button[data-resume-host]").click();
         await resumedHost.waitForURL(new RegExp(`#/room/${roomCode}$`));
+
+        await staleHomeTab.locator("button[data-discard-host]").click();
+        await expect(
+            staleHomeTab.getByText("That game is currently active in another tab."),
+        ).toBeVisible();
+        expect(
+            await resumedHost.evaluate(() => localStorage.getItem("poker_game_state")),
+        ).toBeTruthy();
+        await staleHomeTab.close();
 
         // Guest reconnects and can continue the exact hand.
         await expect(guest.locator('button[data-action="call"]')).toBeVisible({ timeout: 10_000 });

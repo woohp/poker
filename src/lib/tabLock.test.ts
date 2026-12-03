@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { acquireTabLock, hostLockName, isTabLockHeld, seatLockName } from "./tabLock";
+import { acquireTabLock, HOST_LOCK_NAME, isTabLockHeld, seatLockName } from "./tabLock";
 
 function installMemoryLocks() {
     const held = new Set<string>();
@@ -29,7 +29,7 @@ describe("tabLock", () => {
 
     it("prevents a second acquisition until released", async () => {
         installMemoryLocks();
-        const name = hostLockName("ROOM1");
+        const name = HOST_LOCK_NAME;
 
         expect(await isTabLockHeld(name)).toBe(false);
         const release = await acquireTabLock(name);
