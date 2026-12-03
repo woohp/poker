@@ -457,12 +457,26 @@ test("a guest who closes their tab mid-hand can rejoin their seat with hole card
         await expect(guestHand).toBeVisible({ timeout: 5_000 });
         const originalHandText = await guestHand.textContent();
 
-        // While the original guest tab is alive, a second tab in the same browser must not offer Rejoin.
+        // While the original guest tab is alive, a second tab cannot offer Rejoin or duplicate the seat session.
         const guestContext = guest.context();
+        const guestSession = await guest.evaluate(() => ({
+            peerId: sessionStorage.getItem("poker-peer-id"),
+            session: sessionStorage.getItem("poker_session"),
+        }));
         const secondGuestTab = await guestContext.newPage();
         await secondGuestTab.goto(`./#/room/${roomCode}`);
         await expect(secondGuestTab.getByText("Join Game", { exact: true })).toBeVisible();
         await expect(secondGuestTab.locator("button[data-rejoin-seat]")).toHaveCount(0);
+
+        await secondGuestTab.evaluate(({ peerId, session }) => {
+            if (peerId) sessionStorage.setItem("poker-peer-id", peerId);
+            if (session) sessionStorage.setItem("poker_session", session);
+        }, guestSession);
+        await secondGuestTab.goto(`./#/room/${roomCode}`);
+        await secondGuestTab.reload();
+        await expect(
+            secondGuestTab.getByText("That seat is already open in another tab."),
+        ).toBeVisible();
         await secondGuestTab.close();
 
         // Simulate guest closing their tab and reopening the room link in a new tab.

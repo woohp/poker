@@ -128,6 +128,7 @@ function isSavedGame(value: unknown): value is SavedGame {
 
 function isValidPokerGameConfig(value: unknown): value is PokerGameConfig {
     if (!isRecord(value) || !isRecord(value["game"])) return false;
+    if (typeof value["hostPeerId"] !== "string") return false;
     const mode = value["game"]["mode"];
     if (mode !== "physical" && mode !== "digital") return false;
     return validatePokerGameConfigError(value as unknown as PokerGameConfig) === null;

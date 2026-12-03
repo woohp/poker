@@ -87,6 +87,27 @@ describe("session and game persistence", () => {
         );
 
         expect(() => loadGame()).toThrow("Unsupported saved game format");
+
+        localStorage.setItem(
+            "poker_game_state",
+            JSON.stringify({
+                version: SAVED_GAME_VERSION,
+                roomCode: "ROOM123",
+                config: {
+                    hostPeerId: 42,
+                    hostPlayerName: "Host",
+                    game: {
+                        mode: "physical",
+                        startingChips: 1000,
+                        smallBlind: 5,
+                        bigBlind: 10,
+                        ante: 0,
+                    },
+                },
+                history: [],
+            }),
+        );
+        expect(() => loadGame()).toThrow("Unsupported saved game format");
     });
 
     it("saves, loads, and clears guest seats by room code", () => {
