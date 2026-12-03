@@ -23,7 +23,7 @@ const ActionMessageSchema = v.object({
     ...PlayerActionCommandSchema.entries,
     type: v.literal("action"),
     commandId: v.string(),
-    expectedRevision: v.number(),
+    expectedRevision: v.pipe(v.number(), v.safeInteger()),
 });
 
 /** Returns undefined when a peer sent a malformed action. */

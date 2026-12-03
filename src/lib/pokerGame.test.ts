@@ -265,11 +265,7 @@ describe("PokerEventSchema", () => {
             },
             { type: "record-outcome", winnersByPot: [["guest"]] },
         ];
-        const events: PokerEvent[] = commands.map((command) => ({
-            type: "command-executed",
-            command,
-            context: { actorId: "host", trusted: true },
-        }));
+        const events = commands.map((command) => event(command));
 
         const persisted: unknown = JSON.parse(JSON.stringify(events));
         expect(v.parse(v.array(PokerEventSchema), persisted)).toEqual(events);
