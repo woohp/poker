@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
     PokerGame,
     decidePokerCommand,
+    decodeActionCommand,
+    decodeEvent,
     type PokerCommand,
     type PokerCommandContext,
     type PokerEvent,
@@ -99,16 +101,12 @@ describe("PokerGame", () => {
         ).toBe(true);
     });
 
-    it("trims hostPlayerName and rejects non-string guest player names", () => {
+    it("trims hostPlayerName and rejects blank guest player names", () => {
         const game = new PokerGame({ ...config, hostPlayerName: "  Host  " });
         expect(game.snapshot().players[0]?.name).toBe("Host");
         expect(
             game.decide(
-                {
-                    type: "add-player",
-                    playerId: "guest",
-                    playerName: 123 as unknown as string,
-                },
+                { type: "add-player", playerId: "guest", playerName: "   " },
                 { actorId: "host", trusted: true },
             ),
         ).toEqual({ accepted: false, reason: "invalid-action" });
@@ -194,20 +192,6 @@ describe("PokerGame", () => {
         expect(restored.snapshot()).toEqual(original.snapshot());
     });
 
-    it("rejects unknown command and event discriminants", () => {
-        const game = new PokerGame(config);
-        const unknownCommand = { type: "unknown" } as unknown as PokerCommand;
-        const unknownEvent = { type: "unknown" } as unknown as PokerEvent;
-
-        expect(game.decide(unknownCommand, { actorId: "host", trusted: true })).toEqual({
-            accepted: false,
-            reason: "invalid-action",
-        });
-        expect(() => game.apply([unknownEvent])).toThrow(
-            "Invalid poker history: unknown event type",
-        );
-    });
-
     it("applies an event batch atomically", () => {
         const game = new PokerGame(config);
         const before = game.snapshot();
@@ -255,5 +239,63 @@ describe("PokerGame", () => {
                 { actorId: "host", trusted: true },
             ),
         ).toEqual({ accepted: false, reason: "invalid-action" });
+    });
+});
+
+describe("decoding untrusted input", () => {
+    it("round-trips persisted events", () => {
+        const game = new PokerGame(config);
+        const events = [
+            ...execute(
+                game,
+                { type: "add-player", playerId: "guest", playerName: "Guest" },
+                { actorId: "host", trusted: true },
+            ),
+            ...execute(game, { type: "start-hand" }, { actorId: "host", trusted: true }),
+            ...execute(game, createFoldCommand(game), { actorId: "guest" }),
+        ];
+
+        const persisted: unknown[] = JSON.parse(JSON.stringify(events));
+        expect(persisted.map(decodeEvent)).toEqual(events);
+    });
+
+    it("rejects unknown discriminants and malformed fields", () => {
+        const context = { actorId: "host", trusted: true };
+        const command = (fields: object) => ({
+            type: "command-executed",
+            command: fields,
+            context,
+        });
+
+        expect(decodeEvent({ type: "unknown" })).toBeUndefined();
+        expect(decodeEvent(command({ type: "unknown" }))).toBeUndefined();
+        expect(
+            decodeEvent(command({ type: "add-player", playerId: "guest", playerName: 123 })),
+        ).toBeUndefined();
+        expect(
+            decodeEvent(command({ type: "advance-phase", cards: ["Ah", "1x"] })),
+        ).toBeUndefined();
+        expect(
+            decodeEvent({
+                ...command({ type: "start-hand" }),
+                context: { actorId: "host", trusted: 1 },
+            }),
+        ).toBeUndefined();
+    });
+
+    it("decodes a peer action only when its fields are well formed", () => {
+        const action = { type: "action", playerId: "guest", round: 1, action: "raise", amount: 30 };
+
+        expect(decodeActionCommand(action)).toEqual({ ...action, type: "player-action" });
+        expect(decodeActionCommand({ ...action, amount: undefined })).toEqual({
+            type: "player-action",
+            playerId: "guest",
+            round: 1,
+            action: "raise",
+        });
+        expect(decodeActionCommand({ ...action, amount: 30.5 })).toBeUndefined();
+        expect(decodeActionCommand({ ...action, amount: "30" })).toBeUndefined();
+        expect(decodeActionCommand({ ...action, action: "bet" })).toBeUndefined();
+        expect(decodeActionCommand({ ...action, round: "1" })).toBeUndefined();
     });
 });

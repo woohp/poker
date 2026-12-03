@@ -1,3 +1,4 @@
+import * as v from "valibot";
 import type { Game, GameExecutionResult } from "./gameEngine";
 import {
     addPlayer,
@@ -34,11 +35,11 @@ export type PokerCommand =
     | { type: "start-hand" }
     | {
           type: "advance-phase";
-          cards: Card[];
-          winnersByPot?: string[][];
-          revealedHands?: RevealedHand[];
+          cards: readonly Card[];
+          winnersByPot?: readonly (readonly string[])[];
+          revealedHands?: readonly RevealedHand[];
       }
-    | { type: "record-outcome"; winnersByPot: string[][] };
+    | { type: "record-outcome"; winnersByPot: readonly (readonly string[])[] };
 
 export interface PokerCommandContext {
     actorId: string;
@@ -76,7 +77,7 @@ export class PokerGame implements Game<
     }
 
     snapshot(): GameState {
-        return cloneState(this.state);
+        return this.state;
     }
 
     decide(
@@ -87,9 +88,7 @@ export class PokerGame implements Game<
     }
 
     apply(events: readonly PokerEvent[]): void {
-        let nextState = this.state;
-        for (const event of events) nextState = evolvePokerState(nextState, event);
-        this.state = nextState;
+        this.state = events.reduce(evolvePokerState, this.state);
     }
 }
 
@@ -112,9 +111,6 @@ export function decidePokerCommand(
 }
 
 export function evolvePokerState(state: GameState, event: PokerEvent): GameState {
-    if (event.type !== "command-executed") {
-        throw new Error("Invalid poker history: unknown event type");
-    }
     const transition = transitionPokerState(state, event.command, event.context);
     if (!transition.accepted) {
         throw new Error(`Invalid poker history: ${transition.reason}`);
@@ -127,103 +123,78 @@ function transitionPokerState(
     command: PokerCommand,
     context: PokerCommandContext,
 ): PokerTransition {
-    const nextState = cloneState(state);
+    const next = nextPokerState(state, command, context);
+    return typeof next === "string"
+        ? { accepted: false, reason: next }
+        : { accepted: true, state: next };
+}
 
+/** The state after the command, or why the command is rejected. */
+function nextPokerState(
+    state: GameState,
+    command: PokerCommand,
+    context: PokerCommandContext,
+): GameState | PokerRejectionReason {
+    if (command.type === "player-action") {
+        const hostForcedFold = context.trusted === true && command.action === "fold";
+        if (command.playerId !== context.actorId && !hostForcedFold) return "wrong-player";
+        if (command.round !== state.round) return "wrong-hand";
+        return (
+            processAction(state, command.playerId, command.action, command.amount) ??
+            "invalid-action"
+        );
+    }
+    if (!context.trusted) return "unauthorized";
+
+    const betweenHands =
+        state.phase === "waiting" || (state.phase === "showdown" && state.pot === 0);
     switch (command.type) {
-        case "player-action": {
-            const hostForcedFold = Boolean(context.trusted && command.action === "fold");
-            if (command.playerId !== context.actorId && !hostForcedFold) {
-                return { accepted: false, reason: "wrong-player" };
-            }
-            if (command.round !== state.round) {
-                return { accepted: false, reason: "wrong-hand" };
-            }
-            if (!processAction(nextState, command.playerId, command.action, command.amount)) {
-                return { accepted: false, reason: "invalid-action" };
-            }
-            break;
-        }
-
-        case "add-player":
-            if (!context.trusted) return { accepted: false, reason: "unauthorized" };
+        case "add-player": {
+            const name = command.playerName.trim();
             if (
                 state.phase !== "waiting" ||
                 !command.playerId ||
-                typeof command.playerName !== "string" ||
-                !command.playerName.trim() ||
-                state.players.some((player) => player.id === command.playerId) ||
-                !addPlayer(nextState, command.playerName.trim(), command.playerId)
+                !name ||
+                state.players.some((player) => player.id === command.playerId)
             ) {
-                return { accepted: false, reason: "invalid-action" };
+                return "invalid-action";
             }
-            break;
-
+            return addPlayer(state, name, command.playerId) ?? "invalid-action";
+        }
         case "remove-player": {
-            if (!context.trusted) return { accepted: false, reason: "unauthorized" };
             const player = state.players.find((entry) => entry.id === command.playerId);
             if (state.phase !== "waiting" || !player || player.id === state.hostId) {
-                return { accepted: false, reason: "invalid-action" };
+                return "invalid-action";
             }
-            removePlayer(nextState, command.playerId);
-            break;
+            return removePlayer(state, command.playerId);
         }
-
         case "set-sitting-out":
-            if (!context.trusted) return { accepted: false, reason: "unauthorized" };
-            if (
-                (state.phase !== "waiting" && !(state.phase === "showdown" && state.pot === 0)) ||
-                typeof command.sittingOut !== "boolean" ||
-                !setPlayerSittingOut(nextState, command.playerId, command.sittingOut)
-            ) {
-                return { accepted: false, reason: "invalid-action" };
-            }
-            break;
-
-        case "start-hand":
-            if (!context.trusted) return { accepted: false, reason: "unauthorized" };
-            if (state.phase !== "waiting" && !(state.phase === "showdown" && state.pot === 0)) {
-                return { accepted: false, reason: "invalid-action" };
-            }
-            startNewHand(nextState);
-            if (nextState.phase === "waiting") {
-                return { accepted: false, reason: "invalid-action" };
-            }
-            break;
-
-        case "advance-phase":
-            if (!context.trusted) return { accepted: false, reason: "unauthorized" };
-            if (!isValidPhaseAdvance(state, command)) {
-                return { accepted: false, reason: "invalid-action" };
-            }
-            advancePhase(nextState);
-            nextState.communityCards.push(...command.cards);
-            if (command.revealedHands) nextState.revealedHands = command.revealedHands;
-            if (command.winnersByPot && !applyPotWinners(nextState, command.winnersByPot)) {
-                return { accepted: false, reason: "invalid-action" };
-            }
-            break;
-
+            if (!betweenHands) return "invalid-action";
+            return (
+                setPlayerSittingOut(state, command.playerId, command.sittingOut) ?? "invalid-action"
+            );
+        case "start-hand": {
+            if (!betweenHands) return "invalid-action";
+            const next = startNewHand(state);
+            return next.phase === "waiting" ? "invalid-action" : next;
+        }
+        case "advance-phase": {
+            if (!isValidPhaseAdvance(state, command)) return "invalid-action";
+            const advanced = advancePhase(state);
+            const next: GameState = {
+                ...advanced,
+                communityCards: [...advanced.communityCards, ...command.cards],
+                revealedHands: command.revealedHands ?? advanced.revealedHands,
+            };
+            if (!command.winnersByPot) return next;
+            return applyPotWinners(next, command.winnersByPot) ?? "invalid-action";
+        }
         case "record-outcome":
-            if (!context.trusted) return { accepted: false, reason: "unauthorized" };
-            if (
-                state.config.mode !== "physical" ||
-                state.phase !== "showdown" ||
-                state.pot <= 0 ||
-                !applyPotWinners(nextState, command.winnersByPot)
-            ) {
-                return { accepted: false, reason: "invalid-action" };
+            if (state.config.mode !== "physical" || state.phase !== "showdown" || state.pot <= 0) {
+                return "invalid-action";
             }
-            break;
-
-        default:
-            return rejectUnknownCommand(command);
+            return applyPotWinners(state, command.winnersByPot) ?? "invalid-action";
     }
-
-    return { accepted: true, state: nextState };
-}
-
-function rejectUnknownCommand(_command: never): PokerTransition {
-    return { accepted: false, reason: "invalid-action" };
 }
 
 function isValidPhaseAdvance(
@@ -294,7 +265,7 @@ function hasUniqueValidCards(cards: readonly Card[]): boolean {
 export function validatePokerGameConfigError(config: PokerGameConfig): string | null {
     const { startingChips, smallBlind, bigBlind, ante } = config.game;
     if (!config.hostPeerId) return "Missing host identity";
-    if (typeof config.hostPlayerName !== "string" || !config.hostPlayerName.trim()) {
+    if (!config.hostPlayerName.trim()) {
         return "Please enter your name";
     }
     if (!Number.isSafeInteger(startingChips) || startingChips <= 0) {
@@ -318,6 +289,77 @@ function validatePokerGameConfig(config: PokerGameConfig): void {
     }
 }
 
-function cloneState(state: GameState): GameState {
-    return JSON.parse(JSON.stringify(state)) as GameState;
+const IntegerSchema = v.pipe(v.number(), v.safeInteger());
+const CardSchema = v.custom<Card>((value) => typeof value === "string" && isValidCard(value));
+const WinnersByPotSchema = v.array(v.array(v.string()));
+
+const PlayerActionCommandSchema = v.object({
+    type: v.literal("player-action"),
+    playerId: v.string(),
+    round: IntegerSchema,
+    action: v.picklist(["fold", "check", "call", "raise", "allin"]),
+    amount: v.optional(IntegerSchema),
+});
+
+const PokerCommandSchema = v.variant("type", [
+    PlayerActionCommandSchema,
+    v.object({ type: v.literal("add-player"), playerId: v.string(), playerName: v.string() }),
+    v.object({ type: v.literal("remove-player"), playerId: v.string() }),
+    v.object({
+        type: v.literal("set-sitting-out"),
+        playerId: v.string(),
+        sittingOut: v.boolean(),
+    }),
+    v.object({ type: v.literal("start-hand") }),
+    v.object({
+        type: v.literal("advance-phase"),
+        cards: v.array(CardSchema),
+        winnersByPot: v.optional(WinnersByPotSchema),
+        revealedHands: v.optional(
+            v.array(
+                v.object({
+                    playerId: v.string(),
+                    cards: v.array(CardSchema),
+                    handName: v.string(),
+                }),
+            ),
+        ),
+    }),
+    v.object({ type: v.literal("record-outcome"), winnersByPot: WinnersByPotSchema }),
+]);
+
+const PokerEventSchema = v.object({
+    type: v.literal("command-executed"),
+    command: PokerCommandSchema,
+    context: v.object({ actorId: v.string(), trusted: v.optional(v.boolean()) }),
+});
+
+const PokerGameConfigSchema = v.object({
+    game: v.object({
+        mode: v.picklist(["physical", "digital"]),
+        startingChips: v.number(),
+        smallBlind: v.number(),
+        bigBlind: v.number(),
+        ante: v.number(),
+    }),
+    hostPlayerName: v.string(),
+    hostPeerId: v.string(),
+});
+
+/** Decodes a persisted history event; unknown or malformed events give undefined. */
+export function decodeEvent(value: unknown): PokerEvent | undefined {
+    const result = v.safeParse(PokerEventSchema, value);
+    return result.success ? result.output : undefined;
+}
+
+/** Decodes the command in a peer's action message, which the peer may have malformed. */
+export function decodeActionCommand(message: object): PokerCommand | undefined {
+    const result = v.safeParse(PlayerActionCommandSchema, { ...message, type: "player-action" });
+    return result.success ? result.output : undefined;
+}
+
+/** Decodes a persisted configuration, which may still violate `validatePokerGameConfigError`. */
+export function decodeGameConfig(value: unknown): PokerGameConfig | undefined {
+    const result = v.safeParse(PokerGameConfigSchema, value);
+    return result.success ? result.output : undefined;
 }

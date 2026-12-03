@@ -1,6 +1,12 @@
 import type { DealerState } from "./dealer";
 import type { GameHistoryEntry } from "./gameEngine";
-import { validatePokerGameConfigError, type PokerEvent, type PokerGameConfig } from "./pokerGame";
+import {
+    decodeEvent,
+    decodeGameConfig,
+    validatePokerGameConfigError,
+    type PokerEvent,
+    type PokerGameConfig,
+} from "./pokerGame";
 
 const GAME_STORAGE_KEY = "poker_game_state";
 const SESSION_STORAGE_KEY = "poker_session";
@@ -122,16 +128,14 @@ function isSavedGame(value: unknown): value is SavedGame {
         (entry) =>
             isRecord(entry) &&
             typeof entry["commandId"] === "string" &&
-            Array.isArray(entry["events"]),
+            Array.isArray(entry["events"]) &&
+            entry["events"].every((event) => decodeEvent(event) !== undefined),
     );
 }
 
 function isValidPokerGameConfig(value: unknown): value is PokerGameConfig {
-    if (!isRecord(value) || !isRecord(value["game"])) return false;
-    if (typeof value["hostPeerId"] !== "string") return false;
-    const mode = value["game"]["mode"];
-    if (mode !== "physical" && mode !== "digital") return false;
-    return validatePokerGameConfigError(value as unknown as PokerGameConfig) === null;
+    const config = decodeGameConfig(value);
+    return config !== undefined && validatePokerGameConfigError(config) === null;
 }
 
 function isSavedGuestSeat(value: unknown): value is SavedGuestSeat {

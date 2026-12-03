@@ -164,8 +164,8 @@ describe("PeerManager", () => {
 
         const provider = lastProvider();
         provider.awareness.setRemotePeerIds(["peer-a", "peer-b"]);
-        const snapshot = sampleSnapshot();
-        snapshot.state.pot = 75;
+        const sample = sampleSnapshot();
+        const snapshot = { ...sample, state: { ...sample.state, pot: 75 } };
 
         peerManager.broadcastState(snapshot);
 
@@ -275,8 +275,8 @@ describe("PeerManager", () => {
         await peerManager.joinGame("room-6", "Dana", "guest-5");
 
         const provider = lastProvider();
-        const snapshot = sampleSnapshot();
-        snapshot.state.pot = 55;
+        const sample = sampleSnapshot();
+        const snapshot = { ...sample, state: { ...sample.state, pot: 55 } };
 
         provider.doc.getMap<string>("state").set("game", JSON.stringify(snapshot));
 

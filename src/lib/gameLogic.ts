@@ -7,6 +7,11 @@ export interface PotAllocation {
     eligiblePlayerIds: string[];
 }
 
+export interface PayoutRequest {
+    playerId: string;
+    amount: number;
+}
+
 export function createInitialGameState(
     config: GameConfig,
     hostPlayerName: string,
@@ -39,308 +44,200 @@ export function communityCardsAfter(phase: GamePhase): number {
 }
 
 export function getValidActions(state: GameState, player: Player): PlayerAction[] {
-    if (
-        !player.isActive ||
-        player.hasFolded ||
-        player.chips <= 0 ||
-        player.id !== state.currentPlayerId ||
-        state.phase === "waiting" ||
-        state.phase === "showdown"
-    ) {
+    if (!canAct(player) || player.id !== state.currentPlayerId || !isBetting(state.phase)) {
         return [];
     }
 
-    const actions: PlayerAction[] = ["fold"];
     const toCall = Math.max(0, state.currentBet - player.currentBet);
-
-    if (toCall === 0) {
-        actions.push("check");
-    } else {
-        actions.push("call");
-    }
-
-    if (!player.hasActed && player.chips >= toCall + state.minRaise) {
-        actions.push("raise");
-    }
-
-    if (player.chips <= toCall || !player.hasActed) {
-        actions.push("allin");
-    }
-
+    const actions: PlayerAction[] = ["fold", toCall === 0 ? "check" : "call"];
+    if (!player.hasActed && player.chips >= toCall + state.minRaise) actions.push("raise");
+    if (player.chips <= toCall || !player.hasActed) actions.push("allin");
     return actions;
 }
 
+type BetChange = "unchanged" | "increased" | "reopened";
+
+/** Returns the state after the action, or undefined when the action is not allowed. */
 export function processAction(
     state: GameState,
     playerId: string,
     action: PlayerAction,
     amount?: number,
-): boolean {
-    const player = state.players.find((entry) => entry.id === playerId);
-    if (!player) {
-        return false;
+): GameState | undefined {
+    const player = findPlayer(state, playerId);
+    if (!player || !getValidActions(state, player).includes(action)) return undefined;
+
+    const outcome = applyBet(state, player, action, amount);
+    if (!outcome) return undefined;
+    const [afterBet, change] = outcome;
+    const next = updatePlayer(reopenBetting(afterBet, playerId, change), playerId, {
+        actedAtBet: afterBet.currentBet,
+    });
+
+    const remaining = next.players.filter(inHand);
+    if (remaining.length === 1) {
+        const winner = remaining[0]!;
+        return applyPayouts(next, [{ playerId: winner.id, amount: next.pot }]) ?? next;
     }
-
-    const validActions = getValidActions(state, player);
-    if (!validActions.includes(action)) {
-        return false;
-    }
-
-    let increasedBet = false;
-    let reopensBetting = false;
-
-    switch (action) {
-        case "fold":
-            player.hasFolded = true;
-            player.hasActed = true;
-            break;
-        case "check":
-            player.hasActed = true;
-            break;
-        case "call": {
-            const toCall = Math.max(0, state.currentBet - player.currentBet);
-            contributeChips(state, player, Math.min(toCall, player.chips));
-            player.hasActed = true;
-            break;
-        }
-        case "raise": {
-            const targetBet = amount ?? 0;
-            const raiseContribution = targetBet - player.currentBet;
-            if (
-                !Number.isSafeInteger(targetBet) ||
-                targetBet < state.currentBet + state.minRaise ||
-                raiseContribution > player.chips
-            ) {
-                return false;
-            }
-            const previousBet = state.currentBet;
-            contributeChips(state, player, raiseContribution);
-            player.hasActed = true;
-            state.minRaise = player.currentBet - previousBet;
-            state.currentBet = player.currentBet;
-            increasedBet = true;
-            reopensBetting = true;
-            break;
-        }
-        case "allin": {
-            const previousBet = state.currentBet;
-            contributeChips(state, player, player.chips);
-            player.hasActed = true;
-            if (player.currentBet > previousBet) {
-                const raiseSize = player.currentBet - previousBet;
-                state.currentBet = player.currentBet;
-                increasedBet = true;
-                if (raiseSize >= state.minRaise) {
-                    state.minRaise = raiseSize;
-                    reopensBetting = true;
-                }
-            }
-            break;
-        }
-    }
-
-    if (increasedBet) {
-        for (const otherPlayer of state.players) {
-            if (
-                otherPlayer.id === player.id ||
-                !otherPlayer.isActive ||
-                otherPlayer.hasFolded ||
-                otherPlayer.chips <= 0
-            ) {
-                continue;
-            }
-            if (
-                reopensBetting ||
-                (otherPlayer.hasActed &&
-                    state.currentBet - otherPlayer.actedAtBet >= state.minRaise)
-            ) {
-                otherPlayer.hasActed = false;
-            }
-        }
-    }
-    player.actedAtBet = state.currentBet;
-
-    if (getActivePlayerCount(state.players) <= 1) {
-        const winner = state.players.find((entry) => entry.isActive && !entry.hasFolded);
-        if (winner) {
-            applyPayouts(state, [{ playerId: winner.id, amount: state.pot }]);
-        }
-        return true;
-    }
-
-    state.currentPlayerId = isBettingRoundComplete(state)
-        ? null
-        : getNextPlayerId(state.players, playerId);
-    state.statusMessage = `${player.name} ${describeAction(action, amount)}`;
-    return true;
+    if (remaining.length === 0) return next;
+    return {
+        ...next,
+        currentPlayerId: isBettingRoundComplete(next)
+            ? null
+            : getNextPlayerId(next.players, playerId),
+        statusMessage: `${player.name} ${describeAction(action, amount)}`,
+    };
 }
 
-export function startNewHand(state: GameState): void {
-    state.phase = "waiting";
-    state.pot = 0;
-    state.currentBet = 0;
-    state.minRaise = state.config.bigBlind;
-    state.round += 1;
-    state.communityCards = [];
-    state.revealedHands = [];
-    state.lastPayouts = [];
-    state.currentPlayerId = null;
+export function startNewHand(state: GameState): GameState {
+    const reset: GameState = {
+        ...state,
+        phase: "waiting",
+        pot: 0,
+        currentBet: 0,
+        minRaise: state.config.bigBlind,
+        round: state.round + 1,
+        communityCards: [],
+        revealedHands: [],
+        lastPayouts: [],
+        currentPlayerId: null,
+        players: state.players.map((player) => ({
+            ...player,
+            isActive: player.chips > 0 && !player.isSittingOut,
+            hasFolded: false,
+            hasActed: false,
+            actedAtBet: 0,
+            handContribution: 0,
+            currentBet: 0,
+        })),
+    };
 
-    for (const player of state.players) {
-        player.isActive = player.chips > 0 && !player.isSittingOut;
-        player.hasFolded = false;
-        player.hasActed = false;
-        player.actedAtBet = 0;
-        player.handContribution = 0;
-        player.currentBet = 0;
-    }
-
-    const activePlayers = state.players.filter((player) => player.isActive);
+    const activePlayers = reset.players.filter((player) => player.isActive);
     if (activePlayers.length < 2) {
-        state.statusMessage = "Need at least 2 players with chips to start a hand";
-        return;
+        return { ...reset, statusMessage: "Need at least 2 players with chips to start a hand" };
     }
 
-    if (state.config.ante > 0) {
-        for (const player of activePlayers) {
-            contributeChips(state, player, Math.min(state.config.ante, player.chips), false);
-        }
-    }
-
-    moveBlinds(state);
-    postBlinds(state);
-
-    state.phase = "preflop";
-    state.currentPlayerId = isBettingRoundComplete(state)
-        ? null
-        : getNextPlayerId(state.players, state.bigBlindId);
-    state.statusMessage = `Hand ${state.round}`;
+    const withAntes = activePlayers.reduce(
+        (next, player) => contribute(next, player.id, next.config.ante, false),
+        reset,
+    );
+    const preflop: GameState = { ...postBlinds(withAntes), phase: "preflop" };
+    return {
+        ...preflop,
+        currentPlayerId: isBettingRoundComplete(preflop)
+            ? null
+            : getNextPlayerId(preflop.players, preflop.bigBlindId),
+        statusMessage: `Hand ${preflop.round}`,
+    };
 }
 
-export function advancePhase(state: GameState): void {
-    if (state.phase === "waiting" || state.phase === "showdown") {
-        return;
-    }
+const NEXT_PHASE = {
+    waiting: null,
+    preflop: "flop",
+    flop: "turn",
+    turn: "river",
+    river: "showdown",
+    showdown: null,
+} as const satisfies Record<GamePhase, GamePhase | null>;
 
-    for (const player of state.players) {
-        player.currentBet = 0;
-        player.hasActed = false;
-        player.actedAtBet = 0;
-    }
-    state.currentPlayerId = null;
-    state.currentBet = 0;
-    state.minRaise = state.config.bigBlind;
+export function advancePhase(state: GameState): GameState {
+    const phase = NEXT_PHASE[state.phase];
+    if (!phase) return state;
 
-    switch (state.phase) {
-        case "preflop":
-            state.phase = "flop";
-            break;
-        case "flop":
-            state.phase = "turn";
-            break;
-        case "turn":
-            state.phase = "river";
-            break;
-        case "river":
-            state.phase = "showdown";
-            state.statusMessage = "Showdown";
-            return;
-    }
-
-    state.currentPlayerId = isBettingRoundComplete(state)
-        ? null
-        : getNextPlayerId(state.players, state.dealerId);
-    state.statusMessage = `${capitalize(state.phase)} betting`;
+    const next: GameState = {
+        ...state,
+        phase,
+        currentPlayerId: null,
+        currentBet: 0,
+        minRaise: state.config.bigBlind,
+        players: state.players.map((player) => ({
+            ...player,
+            currentBet: 0,
+            hasActed: false,
+            actedAtBet: 0,
+        })),
+    };
+    if (phase === "showdown") return { ...next, statusMessage: "Showdown" };
+    return {
+        ...next,
+        currentPlayerId: isBettingRoundComplete(next)
+            ? null
+            : getNextPlayerId(next.players, next.dealerId),
+        statusMessage: `${capitalize(phase)} betting`,
+    };
 }
 
 export function isBettingRoundComplete(state: GameState): boolean {
-    if (state.phase === "waiting" || state.phase === "showdown") {
-        return false;
-    }
+    if (!isBetting(state.phase)) return false;
 
-    const activePlayers = state.players.filter((player) => player.isActive && !player.hasFolded);
+    const activePlayers = state.players.filter(inHand);
     const playersWhoCanAct = activePlayers.filter((player) => player.chips > 0);
     if (playersWhoCanAct.length === 0) return true;
     if (playersWhoCanAct.length === 1) {
         return playersWhoCanAct[0]!.currentBet === state.currentBet;
     }
-    return activePlayers.every((player) => {
-        if (player.chips === 0) {
-            return true;
-        }
-        return player.hasActed && player.currentBet === state.currentBet;
-    });
+    return activePlayers.every(
+        (player) =>
+            player.chips === 0 || (player.hasActed && player.currentBet === state.currentBet),
+    );
 }
 
-export function addPlayer(state: GameState, name: string, peerId: string): Player | null {
-    if (state.players.length >= MAX_PLAYERS) {
-        return null;
-    }
-
-    const player = createPlayer(peerId, name, state.config.startingChips);
-    state.players.push(player);
-    return player;
+/** Returns undefined when the table is full. */
+export function addPlayer(state: GameState, name: string, peerId: string): GameState | undefined {
+    if (state.players.length >= MAX_PLAYERS) return undefined;
+    return {
+        ...state,
+        players: [...state.players, createPlayer(peerId, name, state.config.startingChips)],
+    };
 }
 
-export function removePlayer(state: GameState, playerId: string): void {
-    const index = state.players.findIndex((player) => player.id === playerId);
-    if (index >= 0) {
-        state.players.splice(index, 1);
-    }
+export function removePlayer(state: GameState, playerId: string): GameState {
+    return { ...state, players: state.players.filter((player) => player.id !== playerId) };
 }
+
+/** Returns undefined when the player is missing or already in that state. */
 export function setPlayerSittingOut(
     state: GameState,
     playerId: string,
     sittingOut: boolean,
-): boolean {
-    const player = state.players.find((entry) => entry.id === playerId);
-    if (!player || player.isSittingOut === sittingOut) return false;
-    player.isSittingOut = sittingOut;
-    return true;
+): GameState | undefined {
+    const player = findPlayer(state, playerId);
+    if (!player || player.isSittingOut === sittingOut) return undefined;
+    return updatePlayer(state, playerId, { isSittingOut: sittingOut });
 }
 
+/** Returns undefined unless the payouts name known players and add up to the pot. */
 export function applyPayouts(
     state: GameState,
-    payouts: Array<{ playerId: string; amount: number }>,
-): boolean {
-    if (payouts.length === 0) {
-        return false;
-    }
-
+    payouts: readonly PayoutRequest[],
+): GameState | undefined {
     const total = payouts.reduce((sum, payout) => sum + payout.amount, 0);
-    const playersById = new Map(state.players.map((player) => [player.id, player]));
-    if (
-        total !== state.pot ||
-        payouts.some(
-            (payout) =>
-                !Number.isSafeInteger(payout.amount) ||
-                payout.amount < 0 ||
-                !playersById.has(payout.playerId),
-        )
-    ) {
-        return false;
+    const recorded: Payout[] = [];
+    for (const { playerId, amount } of payouts) {
+        const player = findPlayer(state, playerId);
+        if (!player || amount < 0) return undefined;
+        recorded.push({ playerId, playerName: player.name, amount });
     }
+    if (recorded.length === 0 || total !== state.pot) return undefined;
 
-    const recordedPayouts: Payout[] = [];
-    for (const payout of payouts) {
-        const player = playersById.get(payout.playerId)!;
-        player.chips += payout.amount;
-        recordedPayouts.push({
-            playerId: player.id,
-            playerName: player.name,
-            amount: payout.amount,
-        });
-    }
-
-    state.currentPlayerId = null;
-    state.phase = "showdown";
-    state.currentBet = 0;
-    state.lastPayouts = recordedPayouts;
-    state.statusMessage = recordedPayouts
-        .map((payout) => `${payout.playerName} wins ${payout.amount}`)
-        .join(" • ");
-    state.pot = 0;
-    return true;
+    const paid = recorded.reduce(
+        (next, payout) =>
+            updatePlayer(next, payout.playerId, {
+                chips: findPlayer(next, payout.playerId)!.chips + payout.amount,
+            }),
+        state,
+    );
+    return {
+        ...paid,
+        currentPlayerId: null,
+        phase: "showdown",
+        currentBet: 0,
+        lastPayouts: recorded,
+        statusMessage: recorded
+            .map((payout) => `${payout.playerName} wins ${payout.amount}`)
+            .join(" • "),
+        pot: 0,
+    };
 }
 
 export function calculatePotAllocations(state: GameState): PotAllocation[] {
@@ -369,72 +266,148 @@ export function calculatePotAllocations(state: GameState): PotAllocation[] {
     return pots;
 }
 
-export function applyPotWinners(state: GameState, winnersByPot: string[][]): boolean {
+/** Splits each pot among its winners in seat order after the dealer; odd chips go to the first. */
+export function applyPotWinners(
+    state: GameState,
+    winnersByPot: readonly (readonly string[])[],
+): GameState | undefined {
     const pots = calculatePotAllocations(state);
-    if (pots.length === 0 || pots.length !== winnersByPot.length) {
-        return false;
-    }
-
-    const payoutTotals = new Map<string, number>();
+    if (pots.length === 0 || pots.length !== winnersByPot.length) return undefined;
 
     const seatOrder = seatsAfterDealer(state).map((player) => player.id);
-
-    for (let index = 0; index < pots.length; index++) {
-        const pot = pots[index]!;
-        const rawWinners = [...new Set(winnersByPot[index] || [])];
-        if (rawWinners.length === 0) {
-            return false;
+    const totals = new Map<string, number>();
+    for (const [index, pot] of pots.entries()) {
+        const requested = winnersByPot[index]!;
+        if (requested.length === 0 || requested.some((id) => !pot.eligiblePlayerIds.includes(id))) {
+            return undefined;
         }
-        if (rawWinners.some((playerId) => !pot.eligiblePlayerIds.includes(playerId))) {
-            return false;
-        }
-        const winnerSet = new Set(rawWinners);
-        const winners = seatOrder.filter((playerId) => winnerSet.has(playerId));
-
+        const winners = seatOrder.filter((id) => requested.includes(id));
         const share = Math.floor(pot.amount / winners.length);
-        let remainder = pot.amount % winners.length;
-        for (const playerId of winners) {
-            payoutTotals.set(
-                playerId,
-                (payoutTotals.get(playerId) || 0) + share + (remainder > 0 ? 1 : 0),
-            );
-            if (remainder > 0) {
-                remainder -= 1;
-            }
+        const remainder = pot.amount % winners.length;
+        for (const [seat, id] of winners.entries()) {
+            totals.set(id, (totals.get(id) ?? 0) + share + (seat < remainder ? 1 : 0));
         }
     }
 
     return applyPayouts(
         state,
-        Array.from(payoutTotals.entries()).map(([playerId, amount]) => ({ playerId, amount })),
+        Array.from(totals, ([playerId, amount]) => ({ playerId, amount })),
     );
 }
 
-function getNextPlayerId(players: Player[], fromPlayerId: string | null): string | null {
-    const fromIndex = players.findIndex((player) => player.id === fromPlayerId);
-    for (let offset = 1; offset <= players.length; offset++) {
-        const player = players[(fromIndex + offset) % players.length]!;
-        if (player.isActive && !player.hasFolded && player.chips > 0) {
-            return player.id;
+/** Applies the chip movement of a bet and reports how it changed the bet to match. */
+function applyBet(
+    state: GameState,
+    player: Player,
+    action: PlayerAction,
+    amount: number | undefined,
+): [GameState, BetChange] | undefined {
+    const acted = (next: GameState) => updatePlayer(next, player.id, { hasActed: true });
+    switch (action) {
+        case "fold":
+            return [
+                updatePlayer(state, player.id, { hasFolded: true, hasActed: true }),
+                "unchanged",
+            ];
+        case "check":
+            return [acted(state), "unchanged"];
+        case "call": {
+            const toCall = Math.max(0, state.currentBet - player.currentBet);
+            return [acted(contribute(state, player.id, toCall)), "unchanged"];
+        }
+        case "raise": {
+            if (
+                amount === undefined ||
+                amount < state.currentBet + state.minRaise ||
+                amount - player.currentBet > player.chips
+            ) {
+                return undefined;
+            }
+            const next = acted(contribute(state, player.id, amount - player.currentBet));
+            return [
+                { ...next, minRaise: amount - state.currentBet, currentBet: amount },
+                "reopened",
+            ];
+        }
+        case "allin": {
+            const next = acted(contribute(state, player.id, player.chips));
+            const bet = player.currentBet + player.chips;
+            const raise = bet - state.currentBet;
+            if (raise <= 0) return [next, "unchanged"];
+            if (raise >= state.minRaise) {
+                return [{ ...next, currentBet: bet, minRaise: raise }, "reopened"];
+            }
+            return [{ ...next, currentBet: bet }, "increased"];
         }
     }
-    return null;
 }
 
-function getActivePlayerCount(players: Player[]): number {
-    return players.filter((player) => player.isActive && !player.hasFolded).length;
+/** After a bet increases, players who can still act must respond to it. */
+function reopenBetting(state: GameState, actorId: string, change: BetChange): GameState {
+    if (change === "unchanged") return state;
+    return {
+        ...state,
+        players: state.players.map((other) =>
+            other.id !== actorId &&
+            canAct(other) &&
+            (change === "reopened" ||
+                (other.hasActed && state.currentBet - other.actedAtBet >= state.minRaise))
+                ? { ...other, hasActed: false }
+                : other,
+        ),
+    };
 }
 
-/** Moves the button to the next active seat after the previous dealer, then assigns blinds. */
-function moveBlinds(state: GameState): void {
+/** Moves the button to the next active seat after the previous dealer, then posts blinds. */
+function postBlinds(state: GameState): GameState {
     const seats = seatsAfterDealer(state)
         .filter((player) => player.isActive)
         .map((player) => player.id);
     const headsUp = seats.length === 2;
+    const dealer = seats[0]!;
+    const small = headsUp ? seats[0]! : seats[1]!;
+    const big = headsUp ? seats[1]! : seats[2]!;
 
-    state.dealerId = seats[0]!;
-    state.smallBlindId = headsUp ? seats[0]! : seats[1]!;
-    state.bigBlindId = headsUp ? seats[1]! : seats[2]!;
+    let next: GameState = { ...state, dealerId: dealer, smallBlindId: small, bigBlindId: big };
+    next = contribute(next, small, next.config.smallBlind);
+    next = contribute(next, big, next.config.bigBlind);
+    return {
+        ...next,
+        currentBet: Math.max(
+            findPlayer(next, small)!.currentBet,
+            findPlayer(next, big)!.currentBet,
+            next.config.bigBlind,
+        ),
+    };
+}
+
+/** Moves up to `limit` of a player's chips into the pot. */
+function contribute(
+    state: GameState,
+    playerId: string,
+    limit: number,
+    towardBet = true,
+): GameState {
+    const player = findPlayer(state, playerId)!;
+    const amount = Math.min(limit, player.chips);
+    if (amount <= 0) return state;
+    return {
+        ...updatePlayer(state, playerId, {
+            chips: player.chips - amount,
+            currentBet: towardBet ? player.currentBet + amount : player.currentBet,
+            handContribution: player.handContribution + amount,
+        }),
+        pot: state.pot + amount,
+    };
+}
+
+function getNextPlayerId(players: readonly Player[], fromPlayerId: string | null): string | null {
+    const fromIndex = players.findIndex((player) => player.id === fromPlayerId);
+    for (let offset = 1; offset <= players.length; offset++) {
+        const player = players[(fromIndex + offset) % players.length]!;
+        if (canAct(player)) return player.id;
+    }
+    return null;
 }
 
 function seatsAfterDealer(state: GameState): Player[] {
@@ -442,12 +415,17 @@ function seatsAfterDealer(state: GameState): Player[] {
     return [...state.players.slice(dealerIndex + 1), ...state.players.slice(0, dealerIndex + 1)];
 }
 
-function postBlinds(state: GameState): void {
-    const smallBlind = state.players.find((player) => player.id === state.smallBlindId)!;
-    const bigBlind = state.players.find((player) => player.id === state.bigBlindId)!;
-    contributeChips(state, smallBlind, Math.min(state.config.smallBlind, smallBlind.chips));
-    contributeChips(state, bigBlind, Math.min(state.config.bigBlind, bigBlind.chips));
-    state.currentBet = Math.max(smallBlind.currentBet, bigBlind.currentBet, state.config.bigBlind);
+function findPlayer(state: GameState, playerId: string): Player | undefined {
+    return state.players.find((player) => player.id === playerId);
+}
+
+function updatePlayer(state: GameState, playerId: string, changes: Partial<Player>): GameState {
+    return {
+        ...state,
+        players: state.players.map((player) =>
+            player.id === playerId ? { ...player, ...changes } : player,
+        ),
+    };
 }
 
 function createPlayer(id: string, name: string, chips: number): Player {
@@ -465,28 +443,20 @@ function createPlayer(id: string, name: string, chips: number): Player {
     };
 }
 
-function contributeChips(
-    state: GameState,
-    player: Player,
-    amount: number,
-    countsTowardBet = true,
-): void {
-    if (amount <= 0) {
-        return;
-    }
-    player.chips -= amount;
-    if (countsTowardBet) {
-        player.currentBet += amount;
-    }
-    player.handContribution += amount;
-    state.pot += amount;
+function isBetting(phase: GamePhase): boolean {
+    return phase !== "waiting" && phase !== "showdown";
+}
+
+function inHand(player: Player): boolean {
+    return player.isActive && !player.hasFolded;
+}
+
+function canAct(player: Player): boolean {
+    return inHand(player) && player.chips > 0;
 }
 
 function describeAction(action: PlayerAction, amount?: number): string {
-    if (action === "raise" && amount) {
-        return `raises to ${amount}`;
-    }
-    return action;
+    return action === "raise" && amount ? `raises to ${amount}` : action;
 }
 
 function capitalize(value: string): string {

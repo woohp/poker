@@ -1,9 +1,10 @@
 import type { GameCommand, GameCommandResult, GameEngine } from "./gameEngine";
-import type {
-    PokerCommand,
-    PokerCommandContext,
-    PokerEvent,
-    PokerRejectionReason,
+import {
+    decodeActionCommand,
+    type PokerCommand,
+    type PokerCommandContext,
+    type PokerEvent,
+    type PokerRejectionReason,
 } from "./pokerGame";
 import type { ActionMessage, CommandResultMessage, GameState } from "./types";
 
@@ -17,18 +18,17 @@ export type PokerEngine = GameEngine<
 
 export type PokerEngineResult = GameCommandResult<GameState, PokerRejectionReason>;
 
-export function toEngineCommand(message: ActionMessage): GameCommand<PokerCommand> {
-    return {
-        id: message.commandId,
-        expectedRevision: message.expectedRevision,
-        payload: {
-            type: "player-action",
-            playerId: message.playerId,
-            round: message.round,
-            action: message.action,
-            amount: message.amount,
-        },
-    };
+/** Returns undefined when a peer sent a malformed action. */
+export function toEngineCommand(message: ActionMessage): GameCommand<PokerCommand> | undefined {
+    const payload = decodeActionCommand(message);
+    if (
+        !payload ||
+        typeof message.commandId !== "string" ||
+        !Number.isSafeInteger(message.expectedRevision)
+    ) {
+        return undefined;
+    }
+    return { id: message.commandId, expectedRevision: message.expectedRevision, payload };
 }
 
 export function toCommandResultMessage(result: PokerEngineResult): CommandResultMessage {

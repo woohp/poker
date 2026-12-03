@@ -107,7 +107,7 @@ let raiseAmount = $state<number | null | undefined>(undefined);
 let copySuccess = $state(false);
 let showdownSelections: Record<number, string[]> = $state({});
 let autoCheckRequested = $state(false);
-let localHoleCards: Card[] = $state([]);
+let localHoleCards: readonly Card[] = $state([]);
 let localHoleRound = $state(0);
 let dealer: DealerState | null = null;
 let persistenceFailed = false;
@@ -591,6 +591,16 @@ function handleHostMessage(message: PeerMessage, fromPeerId: string) {
                 return;
             }
 
+            if (typeof message.playerName !== "string") {
+                peerManager?.sendToPeer(fromPeerId, {
+                    type: "joinResponse",
+                    requestId: message.requestId,
+                    accepted: false,
+                    message: "Invalid join request",
+                });
+                return;
+            }
+
             // Use requestId as commandId so replayed joins after a host refresh are deduplicated.
             // A join rejected when the room was full isn't in history, so that rare case isn't cached.
             const result = dispatchTrustedCommand(
@@ -630,9 +640,20 @@ function handleHostMessage(message: PeerMessage, fromPeerId: string) {
         }
         case "action": {
             if (!gameEngine || persistenceFailed) break;
-            const processed = gameEngine.dispatch(toEngineCommand(message), {
-                actorId: fromPeerId,
-            });
+            const command = toEngineCommand(message);
+            if (!command) {
+                const snapshot = gameEngine.snapshot();
+                peerManager?.sendToPeer(fromPeerId, {
+                    type: "commandResult",
+                    commandId: message.commandId,
+                    accepted: false,
+                    revision: snapshot.revision,
+                    reason: "invalid-action",
+                    snapshot,
+                });
+                break;
+            }
+            const processed = gameEngine.dispatch(command, { actorId: fromPeerId });
             if (processed.accepted && !processed.duplicate && !commitProcessedCommand()) {
                 break;
             }

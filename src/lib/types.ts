@@ -9,57 +9,57 @@ export type Card =
 export type GameMode = "physical" | "digital";
 
 export interface RevealedHand {
-    playerId: string;
-    cards: Card[];
-    handName: string;
+    readonly playerId: string;
+    readonly cards: readonly Card[];
+    readonly handName: string;
 }
 
 export interface Payout {
-    playerId: string;
-    playerName: string;
-    amount: number;
+    readonly playerId: string;
+    readonly playerName: string;
+    readonly amount: number;
 }
 
 export interface Player {
-    id: string;
-    name: string;
-    chips: number;
-    isActive: boolean;
-    isSittingOut: boolean;
-    hasFolded: boolean;
-    hasActed: boolean;
-    actedAtBet: number;
-    handContribution: number;
-    currentBet: number;
+    readonly id: string;
+    readonly name: string;
+    readonly chips: number;
+    readonly isActive: boolean;
+    readonly isSittingOut: boolean;
+    readonly hasFolded: boolean;
+    readonly hasActed: boolean;
+    readonly actedAtBet: number;
+    readonly handContribution: number;
+    readonly currentBet: number;
 }
 
 export type GamePhase = "waiting" | "preflop" | "flop" | "turn" | "river" | "showdown";
 
 export interface GameConfig {
-    mode: GameMode;
-    startingChips: number;
-    smallBlind: number;
-    bigBlind: number;
-    ante: number;
+    readonly mode: GameMode;
+    readonly startingChips: number;
+    readonly smallBlind: number;
+    readonly bigBlind: number;
+    readonly ante: number;
 }
 
 export interface GameState {
-    players: Player[];
-    hostId: string;
-    dealerId: string;
-    smallBlindId: string | null;
-    bigBlindId: string | null;
-    currentPlayerId: string | null;
-    phase: GamePhase;
-    pot: number;
-    currentBet: number;
-    minRaise: number;
-    round: number;
-    communityCards: Card[];
-    revealedHands: RevealedHand[];
-    config: GameConfig;
-    statusMessage: string;
-    lastPayouts: Payout[];
+    readonly players: readonly Player[];
+    readonly hostId: string;
+    readonly dealerId: string;
+    readonly smallBlindId: string | null;
+    readonly bigBlindId: string | null;
+    readonly currentPlayerId: string | null;
+    readonly phase: GamePhase;
+    readonly pot: number;
+    readonly currentBet: number;
+    readonly minRaise: number;
+    readonly round: number;
+    readonly communityCards: readonly Card[];
+    readonly revealedHands: readonly RevealedHand[];
+    readonly config: GameConfig;
+    readonly statusMessage: string;
+    readonly lastPayouts: readonly Payout[];
 }
 
 export type PlayerAction = "fold" | "check" | "call" | "raise" | "allin";
@@ -83,7 +83,7 @@ export interface HoleCardsRequestMessage {
 export interface HoleCardsMessage {
     type: "holeCards";
     round: number;
-    cards: Card[];
+    cards: readonly Card[];
 }
 
 export type CommandRejectionReason =
