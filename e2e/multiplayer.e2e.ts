@@ -321,7 +321,14 @@ test("host can fold for an absent player and sit them out between hands", async 
         await expect(host!.getByText("New Hand", { exact: true })).toBeVisible({ timeout: 5_000 });
 
         // Sit out Second before Hand 2 and verify they are skipped.
-        const secondId = await second!.evaluate(() => sessionStorage.getItem("poker-peer-id"));
+        const secondId = await host!.evaluate(
+            () =>
+                (
+                    window as Window & {
+                        __pokerGameState?: { players: Array<{ id: string; name: string }> };
+                    }
+                ).__pokerGameState?.players.find((player) => player.name === "Second")?.id,
+        );
         expect(secondId).toBeTruthy();
         await host!.locator(`button[data-toggle-sit-out="${secondId}"]`).click();
         await expect(host!.getByText("Sitting out", { exact: true })).toBeVisible();

@@ -130,7 +130,7 @@ function transitionPokerState(
     const nextState = cloneState(state);
 
     switch (command.type) {
-        case "player-action":
+        case "player-action": {
             const hostForcedFold = Boolean(context.trusted && command.action === "fold");
             if (command.playerId !== context.actorId && !hostForcedFold) {
                 return { accepted: false, reason: "wrong-player" };
@@ -142,6 +142,7 @@ function transitionPokerState(
                 return { accepted: false, reason: "invalid-action" };
             }
             break;
+        }
 
         case "add-player":
             if (!context.trusted) return { accepted: false, reason: "unauthorized" };
@@ -290,21 +291,29 @@ function hasUniqueValidCards(cards: readonly Card[]): boolean {
     return cards.every(isValidCard) && new Set(cards).size === cards.length;
 }
 
-function validatePokerGameConfig(config: PokerGameConfig): void {
+export function validatePokerGameConfigError(config: PokerGameConfig): string | null {
     const { startingChips, smallBlind, bigBlind, ante } = config.game;
-    if (
-        !config.hostPeerId ||
-        typeof config.hostPlayerName !== "string" ||
-        !config.hostPlayerName.trim() ||
-        !Number.isSafeInteger(startingChips) ||
-        !Number.isSafeInteger(smallBlind) ||
-        !Number.isSafeInteger(bigBlind) ||
-        !Number.isSafeInteger(ante) ||
-        startingChips <= 0 ||
-        smallBlind <= 0 ||
-        bigBlind <= smallBlind ||
-        ante < 0
-    ) {
+    if (!config.hostPeerId) return "Missing host identity";
+    if (typeof config.hostPlayerName !== "string" || !config.hostPlayerName.trim()) {
+        return "Please enter your name";
+    }
+    if (!Number.isSafeInteger(startingChips) || startingChips <= 0) {
+        return "Starting chips must be a positive whole number";
+    }
+    if (!Number.isSafeInteger(smallBlind) || smallBlind <= 0) {
+        return "Small blind must be a positive whole number";
+    }
+    if (!Number.isSafeInteger(bigBlind) || bigBlind <= smallBlind) {
+        return "Big blind must be a whole number greater than small blind";
+    }
+    if (!Number.isSafeInteger(ante) || ante < 0) {
+        return "Ante must be zero or a positive whole number";
+    }
+    return null;
+}
+
+function validatePokerGameConfig(config: PokerGameConfig): void {
+    if (validatePokerGameConfigError(config)) {
         throw new Error("Invalid poker game configuration");
     }
 }

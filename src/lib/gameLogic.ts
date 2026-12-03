@@ -294,7 +294,7 @@ export function setPlayerSittingOut(
     sittingOut: boolean,
 ): boolean {
     const player = state.players.find((entry) => entry.id === playerId);
-    if (!player) return false;
+    if (!player || player.isSittingOut === sittingOut) return false;
     player.isSittingOut = sittingOut;
     return true;
 }

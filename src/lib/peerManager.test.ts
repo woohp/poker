@@ -349,9 +349,10 @@ describe("PeerManager", () => {
             playerName: "Alice",
             peerId: "guest-1",
         });
-        expect(
-            firstJoin.type === "join" && secondJoin.type === "join" && secondJoin.requestId,
-        ).not.toBe(firstJoin.type === "join" ? firstJoin.requestId : "");
+        if (firstJoin.type !== "join" || secondJoin.type !== "join") {
+            throw new Error("Expected join messages");
+        }
+        expect(secondJoin.requestId).not.toBe(firstJoin.requestId);
     });
 
     it("ignores malformed room envelopes and snapshots", async () => {

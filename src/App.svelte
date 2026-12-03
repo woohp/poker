@@ -19,7 +19,12 @@ import {
 } from "./lib/gameLogic";
 import { getStablePeerId, loadStablePeerId, resetStablePeerId } from "./lib/peerIdentity";
 import { PeerManager } from "./lib/peerManager";
-import { PokerGame, type PokerCommand, type PokerGameConfig } from "./lib/pokerGame";
+import {
+    PokerGame,
+    validatePokerGameConfigError,
+    type PokerCommand,
+    type PokerGameConfig,
+} from "./lib/pokerGame";
 import {
     toCommandResultMessage,
     toEngineCommand,
@@ -91,6 +96,7 @@ let localHoleRound = $state(0);
 let dealer: DealerState | null = null;
 let persistenceFailed = false;
 let rejoinPending = false;
+let leaving = false;
 
 const gameState = $derived(gameSnapshot?.state ?? null);
 const me = $derived(gameState?.players.find((player) => player.id === localPlayerId) ?? null);
@@ -172,7 +178,7 @@ onMount(() => {
             session &&
             savedPeerId &&
             route.roomCode === session.roomCode &&
-            (!session.isHost || saved)
+            (!session.isHost || (saved && saved.config.hostPeerId === savedPeerId))
         ) {
             playerName = session.playerName;
             localPlayerId = savedPeerId;
@@ -214,12 +220,6 @@ $effect(() => {
     }
 });
 
-$effect(() => {
-    void gameState?.phase;
-    void gameState?.currentPlayerId;
-    raiseAmount = undefined;
-});
-
 function announceDeparture() {
     peerManager?.announceDeparture();
 }
@@ -240,6 +240,7 @@ function resetRoomState() {
     copySuccess = false;
     raiseAmount = undefined;
     rejoinPending = false;
+    leaving = false;
 }
 
 
@@ -250,6 +251,14 @@ function disconnectPeerManager() {
 }
 
 function setGameSnapshot(snapshot: GameSnapshot) {
+    const previous = gameSnapshot?.state;
+    if (
+        previous &&
+        (previous.phase !== snapshot.state.phase ||
+            previous.currentPlayerId !== snapshot.state.currentPlayerId)
+    ) {
+        raiseAmount = undefined;
+    }
     gameSnapshot = snapshot;
     if (import.meta.env.DEV) {
         (window as Window & { __pokerGameState?: unknown }).__pokerGameState = snapshot.state;
@@ -322,12 +331,9 @@ async function restoreSession(
             publishCurrentState();
             scheduleAutomaticPhaseAdvance();
         } else {
-            isLoading = true;
             await manager.joinGame(savedRoomCode, savedPlayerName, savedPeerId);
-            scheduleJoinTimeout(manager, savedRoomCode);
         }
     } catch (_error) {
-        isLoading = false;
         errorMessage = "Failed to restore connection.";
     }
 }
@@ -532,13 +538,6 @@ function handleClientMessage(message: PeerMessage, _fromPeerId: string) {
         }
         case "state": {
             isConnectedToGame = true;
-            if (
-                isLoading &&
-                route.name === "room" &&
-                message.snapshot.state.players.some((player) => player.id === localPlayerId)
-            ) {
-                isLoading = false;
-            }
             applyIncomingSnapshot(message.snapshot);
             break;
         }
@@ -605,7 +604,14 @@ function applyIncomingSnapshot(snapshot: GameSnapshot) {
     const isSeated = snapshot.state.players.some((player) => player.id === localPlayerId);
     if (isSeated || snapshot.state.phase !== "waiting") {
         rejoinPending = false;
-    } else if (!isHost && route.name === "room" && !isLoading && localPlayerId && !rejoinPending) {
+    } else if (
+        !isHost &&
+        !leaving &&
+        route.name === "room" &&
+        !isLoading &&
+        localPlayerId &&
+        !rejoinPending
+    ) {
         rejoinPending = true;
         peerManager?.rejoin(playerName, localPlayerId);
     }
@@ -635,25 +641,15 @@ function handleConnectionChange(peerId: string, connected: boolean) {
     dispatchTrustedCommand({ type: "remove-player", playerId: peerId });
 }
 
-function validateCreateSettings(): string | null {
-    if (!playerName.trim()) return "Please enter your name";
-    if (!Number.isSafeInteger(startingChips) || startingChips <= 0) {
-        return "Starting chips must be a positive whole number";
-    }
-    if (!Number.isSafeInteger(smallBlind) || smallBlind <= 0) {
-        return "Small blind must be a positive whole number";
-    }
-    if (!Number.isSafeInteger(bigBlind) || bigBlind <= smallBlind) {
-        return "Big blind must be a whole number greater than small blind";
-    }
-    if (!Number.isSafeInteger(ante) || ante < 0) {
-        return "Ante must be zero or a positive whole number";
-    }
-    return null;
-}
-
 async function createGame() {
-    const validationError = validateCreateSettings();
+    const peerId = getStablePeerId();
+    const config: GameConfig = { mode: gameMode, startingChips, smallBlind, bigBlind, ante };
+    const candidateConfig: PokerGameConfig = {
+        game: config,
+        hostPlayerName: playerName,
+        hostPeerId: peerId,
+    };
+    const validationError = validatePokerGameConfigError(candidateConfig);
     if (validationError) {
         errorMessage = validationError;
         return;
@@ -665,13 +661,11 @@ async function createGame() {
     isHost = true;
 
     try {
-        const peerId = getStablePeerId();
         roomCode = await peerManager.createHost(peerId);
         isConnectedToGame = true;
         localPlayerId = peerId;
 
-        const config: GameConfig = { mode: gameMode, startingChips, smallBlind, bigBlind, ante };
-        pokerGameConfig = { game: config, hostPlayerName: playerName, hostPeerId: peerId };
+        pokerGameConfig = candidateConfig;
         gameEngine = new GameEngine(new PokerGame(pokerGameConfig));
         if (!publishCurrentState()) throw new Error("Failed to save the new game");
         saveSession({ isHost: true, roomCode, playerName });
@@ -935,12 +929,13 @@ async function copyJoinCode() {
 
 async function leaveGame() {
     const wasHost = isHost;
-    localPlayerId = "";
+    leaving = true;
     announceDeparture();
     await new Promise((resolve) => setTimeout(resolve, 100));
     disconnectPeerManager();
     resetRoomState();
     isHost = false;
+    localPlayerId = "";
     roomCode = "";
     joinCode = "";
     isLoading = false;
@@ -1483,7 +1478,7 @@ async function leaveGame() {
                                         <button
                                             type="button"
                                             data-host-fold
-                                            class="py-2 px-4 rounded-xl bg-red-600/80 hover:bg-red-600 text-white text-sm font-bold transition"
+                                            class="py-2 px-4 rounded-xl bg-black/25 hover:bg-red-600/80 border border-white/15 text-white/90 hover:text-white text-sm font-semibold transition"
                                             onclick={forceFoldCurrentPlayer}
                                         >
                                             Fold for {currentPlayer.name}
